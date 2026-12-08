@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+storage/
+eval/report.json
+.pytest_cache/
+.streamlit/secrets.toml
