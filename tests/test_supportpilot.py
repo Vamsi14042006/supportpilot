@@ -242,3 +242,13 @@ def test_mcp_server_tools(svc):
     names, result = asyncio.run(run())
     assert {"search_policy", "get_order", "create_ticket"} <= set(names)
     assert result["eligible"] and result["requires_approval"]
+
+
+def test_policy_answer_survives_llm_outage():
+    class DownLLM(MockLLM):
+        def _chat(self, messages, tools, temperature, json_mode):
+            raise RuntimeError("429 rate limited")
+
+    r = SupportService.create(in_memory=True, llm=DownLLM()).chat("C002", "How long do UPI refunds take?")
+    assert r["outcome"] == "policy_answer" and "5 to 7" in r["reply"]
+    assert any(s["name"] == "policy_agent_fallback" for s in r["trace"])
