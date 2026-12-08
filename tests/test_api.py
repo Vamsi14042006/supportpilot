@@ -57,3 +57,12 @@ def test_rate_limit(client, monkeypatch):
     h = {"X-Customer-Id": "C001"}
     codes = [client.get("/me/orders", headers=h).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
+
+
+def test_photo_and_voice_endpoints(client):
+    import base64
+    body = {"message": "Refund ORD-1004, see photo", "image_base64": base64.b64encode(b"jpg").decode()}
+    r = client.post("/chat", json=body, headers={"X-Customer-Id": "C002"})
+    assert r.status_code == 200 and r.json()["outcome"] == "refund_pending"
+    v = client.post("/transcribe", files={"file": ("v.wav", b"RIFF", "audio/wav")}, headers={"X-Customer-Id": "C001"})
+    assert v.status_code == 501  # demo mode has no speech-to-text

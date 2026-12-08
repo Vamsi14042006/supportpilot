@@ -252,3 +252,67 @@ def test_policy_answer_survives_llm_outage():
     r = SupportService.create(in_memory=True, llm=DownLLM()).chat("C002", "How long do UPI refunds take?")
     assert r["outcome"] == "policy_answer" and "5 to 7" in r["reply"]
     assert any(s["name"] == "policy_agent_fallback" for s in r["trace"])
+
+
+# ------------------------------------------------------------------ voice, photo & fraud features
+class MediaLLM(MockLLM):
+    """Mock with fake speech-to-text and vision."""
+    supports_media = True
+
+    def __init__(self, photo_json: str = "", transcript: str = ""):
+        self.photo_json, self.transcript = photo_json, transcript
+
+    def transcribe(self, audio, filename="a.wav"):
+        return self.transcript
+
+    def describe_image(self, image, mime, prompt):
+        return self.photo_json
+
+
+DAMAGED = '{"damaged": true, "confidence": 0.93, "matches_product": true, "description": "Torn rice bag."}'
+INTACT = '{"damaged": false, "confidence": 0.9, "matches_product": true, "description": "Sealed, intact box."}'
+
+
+def test_serial_returner_small_refund_goes_to_human(svc):
+    r = svc.chat("C004", "I want a refund for ORD-1009")   # ₹999 would normally be auto-approved
+    assert r["outcome"] == "refund_pending" and r["risk"]["level"] == "high"
+    assert "routine check" in r["reply"] and "fraud" not in r["reply"].lower()
+    pending = svc.pending_approvals()[0]
+    assert pending["risk_score"] >= 60 and any("refunds in the last 90 days" in x for x in pending["risk_reasons"])
+
+
+def test_low_risk_customer_still_auto_approved(svc):
+    r = svc.chat("C001", "Refund ORD-1002, wrong size")
+    assert r["outcome"] == "refund_auto_approved" and r["risk"]["level"] == "low"
+
+
+def test_photo_verified_damage_unlocks_exception():
+    svc = SupportService.create(in_memory=True, llm=MediaLLM(photo_json=DAMAGED))
+    r = svc.chat("C002", "Refund ORD-1004 please", photo=b"\x89PNG fake", photo_mime="image/png")
+    assert r["outcome"] == "refund_auto_approved" and r["photo_verdict"]["damaged"]
+    assert "confirmed the damage" in r["reply"]
+    assert svc.services.get_refund(r["refund"]["refund_id"])["photo_path"]
+
+
+def test_photo_without_damage_is_flagged_for_review():
+    svc = SupportService.create(in_memory=True, llm=MediaLLM(photo_json=INTACT))
+    r = svc.chat("C001", "Refund ORD-1002, it arrived damaged", photo=b"jpg", photo_mime="image/jpeg")
+    assert r["risk"]["score"] >= 40 and any("no visible damage" in x for x in r["risk"]["reasons"])
+
+
+def test_unverifiable_photo_for_non_returnable_goes_to_human(svc):
+    # demo mode: no vision model, so the damage exception needs a person to look at the photo
+    r = svc.chat("C002", "Refund ORD-1004, see photo", photo=b"jpg", photo_mime="image/jpeg")
+    assert r["outcome"] == "refund_pending"
+
+
+def test_voice_transcription_and_telugu_detection():
+    svc = SupportService.create(in_memory=True, llm=MediaLLM(transcript="నా ఆర్డర్ ORD-1003 ఎక్కడ ఉంది?"))
+    text = svc.transcribe(b"audio")
+    r = svc.chat("C001", text)
+    assert r["outcome"] == "order_status" and r["language"] == "telugu"
+
+
+def test_voice_unavailable_in_demo_mode(svc):
+    with pytest.raises(NotImplementedError):
+        svc.transcribe(b"audio")
