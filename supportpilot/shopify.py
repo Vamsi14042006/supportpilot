@@ -123,6 +123,20 @@ class ShopifyClient:
             self._token, self._expires = body["access_token"], time.time() + float(body.get("expires_in", 86399))
             return self._token
 
+    def graphql(self, query: str, variables: dict) -> dict:
+        r = self.http.post(f"https://{self.shop}/admin/api/{API_VERSION}/graphql.json",
+                           headers={"X-Shopify-Access-Token": self.token()},
+                           json={"query": query, "variables": variables})
+        r.raise_for_status()
+        body = r.json()
+        if body.get("errors"):
+            msg = str(body["errors"])
+            if "access" in msg.lower() or "scope" in msg.lower():
+                raise ShopifyError("The app needs the read_orders, write_orders and read_customers access scopes "
+                                   "(and protected customer data access) in the Dev Dashboard.")
+            raise ShopifyError(f"Shopify said: {msg[:200]}")
+        return body["data"]
+
     def orders(self, since: str | None = None, limit: int = 250) -> list[dict]:
         q = f"updated_at:>'{since}'" if since else None
         out, after = [], None
@@ -145,6 +159,22 @@ class ShopifyClient:
                 break
             after = page["pageInfo"]["endCursor"]
         return out
+
+
+TAG_MUTATION = """
+mutation Tag($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { userErrors { field message } } }"""
+FIND_ORDER = """query Find($q: String!) { orders(first: 1, query: $q) { nodes { id name tags } } }"""
+
+
+def tag_order(client: "ShopifyClient", order_name: str, tags: list[str]) -> list[str]:
+    """Write back to Shopify: add tags to an order (needs the write_orders scope). Returns the tags now on it."""
+    found = client.graphql(FIND_ORDER, {"q": f"name:{order_name}"})["orders"]["nodes"]
+    if not found:
+        raise ShopifyError(f"Order {order_name} wasn't found in Shopify.")
+    errs = client.graphql(TAG_MUTATION, {"id": found[0]["id"], "tags": tags})["tagsAdd"]["userErrors"]
+    if errs:
+        raise ShopifyError(f"Shopify couldn't tag the order: {errs[0]['message']}")
+    return sorted(set(found[0].get("tags") or []) | set(tags))
 
 
 def sync_store(db, client: ShopifyClient, since: str | None) -> dict:

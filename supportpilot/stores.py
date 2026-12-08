@@ -66,12 +66,14 @@ class StoreRegistry:
                               (DEMO_ID, "Shopverse (demo)", "multi-category", StoreRules().model_dump_json()))
 
     # ---------------------------------------------------------------- metadata
-    def list_stores(self, user_id: str | None = None, include_all: bool = False) -> list[dict]:
-        """Stores someone may open: the public demo plus their own (or every store, for the admin API)."""
+    def list_stores(self, user_id: str | None = None, include_all: bool = False,
+                    include_demo: bool = True) -> list[dict]:
+        """Stores someone may open: their own, plus the sample store if shown (or every store, for the admin API)."""
         cols = "store_id, name, category, is_demo, owner_id, created_at"
         if include_all:
             return self.meta.query(f"SELECT {cols} FROM stores ORDER BY is_demo DESC, created_at")
-        return self.meta.query(f"SELECT {cols} FROM stores WHERE is_demo=1 OR (owner_id IS NOT NULL AND owner_id=?) "
+        demo = "is_demo=1 OR " if include_demo else ""
+        return self.meta.query(f"SELECT {cols} FROM stores WHERE {demo}(owner_id IS NOT NULL AND owner_id=?) "
                                "ORDER BY is_demo DESC, created_at", (user_id or "",))
 
     def can_access(self, store_id: str, user_id: str | None) -> bool:
@@ -195,6 +197,13 @@ class StoreRegistry:
                                                       self._fernet().encrypt(client_secret.encode()).decode()))
         self._clients[store_id] = client
         return self.sync(store_id, force=True)
+
+    def tag_order(self, store_id: str, order_id: str, tags: list[str]) -> list[str]:
+        from .shopify import ShopifyError, tag_order
+        client = self._client(store_id)
+        if client is None:
+            raise ShopifyError("Connect this store to Shopify first.")
+        return tag_order(client, order_id, tags)
 
     def disconnect(self, store_id: str) -> None:
         self.meta.execute("DELETE FROM connections WHERE store_id=?", (store_id,))
