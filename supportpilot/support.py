@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -22,6 +23,8 @@ from .embeddings import get_embedder
 from .graph import ApprovalGraph, SupportGraph
 from .knowledge import PolicyKnowledgeBase, SemanticCache
 from .llm import BaseLLM, get_llm
+from .multimodal import text_to_speech, transcribe_audio, verify_damage_photo
+from .schemas import normalise_order_id
 from .observability import Tracer, _current
 from .schemas import ApprovalDecision
 from .services import SupportServices
@@ -33,8 +36,9 @@ RESOLVED = {"order_status", "refund_auto_approved", "refund_denied", "cancelled"
 
 class SupportService:
     def __init__(self, graph: SupportGraph, approvals: ApprovalGraph, services: SupportServices, db: Database,
-                 llm: BaseLLM):
+                 llm: BaseLLM, data_dir: str | Path = "storage"):
         self.graph, self.approvals, self.services, self.db, self.llm = graph, approvals, services, db, llm
+        self.data_dir = Path(data_dir)
 
     # ---------------------------------------------------------------- factory
     @classmethod
@@ -67,17 +71,41 @@ class SupportService:
         cache = SemanticCache(db, embedder, cfg.semantic_cache_threshold)
         graph = SupportGraph(llm, services, kb, cache, checkpointer, cfg.max_agent_steps)
         approvals = ApprovalGraph(llm, services, checkpointer)
-        return cls(graph, approvals, services, db, llm)
+        return cls(graph, approvals, services, db, llm, data if not in_memory else Path(tempfile.mkdtemp()))
 
     # ---------------------------------------------------------------- chat
-    def chat(self, customer_id: str, message: str, thread_id: str | None = None) -> dict:
+    def chat(self, customer_id: str, message: str, thread_id: str | None = None, photo: bytes | None = None,
+             photo_mime: str = "image/jpeg") -> dict:
         final: dict = {}
-        for event in self.stream(customer_id, message, thread_id):
+        for event in self.stream(customer_id, message, thread_id, photo, photo_mime):
             if event["type"] == "final":
                 final = event
         return final
 
-    def stream(self, customer_id: str, message: str, thread_id: str | None = None) -> Iterator[dict]:
+    def transcribe(self, audio: bytes, filename: str = "voice.wav") -> str:
+        """Speech -> text (Whisper). Raises NotImplementedError in offline demo mode."""
+        return transcribe_audio(self.llm, audio, filename)
+
+    def speak(self, text: str, language: str = "english") -> bytes | None:
+        return text_to_speech(text, language)
+
+    def _check_photo(self, customer_id: str, message: str, photo: bytes, mime: str, tracer: Tracer) -> tuple:
+        """Save the photo as evidence and ask the vision model what it shows."""
+        evidence_dir = self.data_dir / "evidence"
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        path = evidence_dir / f"{uuid.uuid4().hex[:12]}.{'png' if 'png' in mime else 'jpg'}"
+        path.write_bytes(photo)
+        oid = normalise_order_id(message)
+        order = self.services.get_order(customer_id, oid) if oid else None
+        token = _current.set(tracer)
+        try:
+            verdict = verify_damage_photo(self.llm, photo, mime, order["product"] if order else "the ordered item")
+        finally:
+            _current.reset(token)
+        return (verdict.model_dump() if verdict else None), str(path)
+
+    def stream(self, customer_id: str, message: str, thread_id: str | None = None, photo: bytes | None = None,
+               photo_mime: str = "image/jpeg") -> Iterator[dict]:
         customer = self.services.get_customer(customer_id)
         if customer is None:
             raise KeyError(f"unknown customer {customer_id}")
@@ -90,8 +118,15 @@ class SupportService:
                   "message": message, "history": [{"role": "user", "content": message}],
                   "triage": {}, "order": None, "orders": [], "eligibility": None, "refund": None,
                   "ticket": None, "policy": None, "outcome": "", "facts": {}, "reply": "", "path": [],
-                  "blocked": False}
-        yield from self._run(inputs, cfg, thread_id, customer_id)
+                  "blocked": False, "photo_verdict": None, "photo_path": None, "risk": None}
+        pre_tracer = Tracer()
+        if photo:
+            verdict, path = self._check_photo(customer_id, message, photo, photo_mime, pre_tracer)
+            inputs.update(photo_verdict=verdict, photo_path=path)
+            yield {"type": "step", "node": "photo_check",
+                   "detail": (f"damaged={verdict['damaged']} ({verdict['confidence']:.0%}): {verdict['description']}"
+                              if verdict else "photo saved; AI vision unavailable, a human will review it")}
+        yield from self._run(inputs, cfg, thread_id, customer_id, pre_tracer)
 
     def _start_approval(self, values: dict) -> None:
         """Launch the durable approval workflow; it pauses immediately at interrupt()."""
@@ -132,8 +167,9 @@ class SupportService:
     def pending_approvals(self) -> list[dict]:
         return self.services.pending_refunds()
 
-    def _run(self, inputs: Any, cfg: dict, thread_id: str, customer_id: str) -> Iterator[dict]:
-        tracer, t0 = Tracer(), time.perf_counter()
+    def _run(self, inputs: Any, cfg: dict, thread_id: str, customer_id: str,
+             tracer: Tracer | None = None) -> Iterator[dict]:
+        tracer, t0 = tracer or Tracer(), time.perf_counter()
         iterator = self.graph.app.stream(inputs, cfg, stream_mode="updates")
         while True:
             token = _current.set(tracer)  # set/reset around each step: safe across threads
@@ -169,6 +205,7 @@ class SupportService:
         return {"thread_id": thread_id, "reply": v.get("reply", ""), "outcome": v.get("outcome"),
                 "intent": triage.get("intent"), "language": triage.get("language"),
                 "sentiment": triage.get("sentiment"), "path": v.get("path", []),
+                "risk": v.get("risk"), "photo_verdict": v.get("photo_verdict"),
                 "pending_approval": v.get("outcome") == "refund_pending", "refund": v.get("refund"), "ticket": v.get("ticket"),
                 "citations": [c for c in policy.get("citations", []) if c.get("cited")],
                 "cache_hit": bool(policy.get("from_cache")), "metrics": metrics, "trace": tracer.to_list()}

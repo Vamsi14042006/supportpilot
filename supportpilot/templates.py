@@ -47,11 +47,17 @@ def render_reply(f: dict) -> str:
             msg += (" I apologise - this order is running late. I've flagged it to our logistics team "
                     "and you'll get an SMS update within 24 hours.")
         return msg
+    photo = f.get("photo_check") or {}
+    seen = "Our AI checked your photo and confirmed the damage. " if photo.get("damaged") else ""
     if outcome == "refund_auto_approved":
-        return (f"{sorry}Done! Your refund of {inr(rf.get('amount'))} for {o.get('order_id')} has been approved "
+        return (f"{sorry}{seen}Done! Your refund of {inr(rf.get('amount'))} for {o.get('order_id')} has been approved "
                 f"(reference {rf.get('refund_id')}). {rf.get('timeline', '')}")
+    if outcome == "refund_pending" and rf.get("review_reason") == "verification":
+        return (f"{sorry}{seen}I've raised a refund request of {inr(rf.get('amount'))} for {o.get('order_id')} "
+                f"(reference {rf.get('refund_id')}). To keep every account safe, our team does a quick routine check "
+                "on some requests. You'll get an update here within 24 hours.")
     if outcome == "refund_pending":
-        return (f"{sorry}I've raised a refund request of {inr(rf.get('amount'))} for {o.get('order_id')} "
+        return (f"{sorry}{seen}I've raised a refund request of {inr(rf.get('amount'))} for {o.get('order_id')} "
                 f"(reference {rf.get('refund_id')}). Refunds above {inr(f.get('auto_limit'))} are reviewed by our "
                 "team - you'll get an update here within 24 hours.")
     if outcome == "refund_approved_by_human":

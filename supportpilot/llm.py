@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import uuid
@@ -22,6 +23,11 @@ from .config import Settings, settings as default_settings
 from .observability import current_tracer
 
 T = TypeVar("T", bound=BaseModel)
+
+VISION_CANDIDATES = {
+    "groq": ["meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.8-27b", "meta-models/muse-spark-open"],
+    "openai": ["gpt-4o-mini"], "gemini": ["gemini-2.0-flash"], "ollama": ["llava"],
+}
 
 
 @dataclass
@@ -54,6 +60,14 @@ class BaseLLM:
             sp.detail["tool_calls"] = [t.name for t in resp.tool_calls]
         return resp
 
+    supports_media = False  # voice transcription + image understanding
+
+    def transcribe(self, audio: bytes, filename: str = "audio.wav") -> str:
+        raise NotImplementedError("Voice needs a real AI provider (set LLM_API_KEY).")
+
+    def describe_image(self, image: bytes, mime: str, prompt: str) -> str:
+        raise NotImplementedError("Photo checks need a real AI provider (set LLM_API_KEY).")
+
     def structured(self, model_cls: type[T], system: str, user: str, label: str = "structured") -> T:
         """JSON-mode call validated by Pydantic, with one self-repair retry."""
         schema = json.dumps(model_cls.model_json_schema())
@@ -83,6 +97,36 @@ class OpenAICompatibleLLM(BaseLLM):
         base_url, self.model = cfg.resolved_llm()
         self.client = OpenAI(base_url=base_url, api_key=cfg.llm_api_key or "not-needed", timeout=timeout)
         self.max_retries = max_retries
+        self.provider = cfg.llm_provider
+        self.stt_model = os.getenv("STT_MODEL", "whisper-large-v3")
+        # Vision model names change often; try the configured one, then known candidates.
+        self.vision_models = [m for m in [os.getenv("VISION_MODEL", "")] + VISION_CANDIDATES.get(self.provider, [])
+                              if m]
+        self.supports_media = True
+
+    def transcribe(self, audio: bytes, filename: str = "audio.wav") -> str:
+        tracer = current_tracer()
+        with tracer.span("llm", "speech_to_text", model=self.stt_model):
+            resp = self.client.audio.transcriptions.create(model=self.stt_model, file=(filename, audio))
+        return (getattr(resp, "text", "") or "").strip()
+
+    def describe_image(self, image: bytes, mime: str, prompt: str) -> str:
+        import base64
+
+        url = f"data:{mime};base64,{base64.b64encode(image).decode()}"
+        last_err: Exception | None = None
+        for model in list(self.vision_models):
+            try:
+                with current_tracer().span("llm", "vision", model=model):
+                    resp = self.client.chat.completions.create(
+                        model=model, temperature=0,
+                        messages=[{"role": "user", "content": [{"type": "text", "text": prompt},
+                                                               {"type": "image_url", "image_url": {"url": url}}]}])
+                self.vision_models = [model] + [m for m in self.vision_models if m != model]  # remember what works
+                return resp.choices[0].message.content or ""
+            except Exception as err:  # model retired / not multimodal -> try the next one
+                last_err = err
+        raise RuntimeError(f"No vision model available: {last_err}")
 
     def _chat(self, messages, tools, temperature, json_mode) -> LLMResponse:
         kwargs: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": temperature}

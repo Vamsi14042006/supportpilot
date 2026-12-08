@@ -13,6 +13,9 @@ from .schemas import TriageResult, normalise_order_id
 _HINGLISH = re.compile(r"\b(mera|meri|mujhe|kab|kahan|kaha|hai|nahi|kyun|paisa|paise|wapas|aayega|"
                        r"kar|karo|chahiye|abhi|bhai|kya)\b", re.I)
 _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+_SCRIPTS = [("telugu", r"[ఀ-౿]"), ("tamil", r"[஀-௿]"), ("kannada", r"[ಀ-೿]"),
+            ("malayalam", r"[ഀ-ൿ]"), ("bengali", r"[ঀ-৿]")]
+_TELUGU_LATIN = re.compile(r"\b(naa|na|naaku|ekkada|eppudu|vastundi|kavali|ledu|undi|cheyyandi|enti|emi)\b", re.I)
 
 _RULES = [  # order matters: first match wins
     ("human_handoff", r"\b(human|real person|agent|manager|supervisor|call me|speak to|talk to)\b"),
@@ -48,8 +51,10 @@ def heuristic_triage(text: str) -> TriageResult:
     sentiment = "angry" if angry else "negative" if re.search(_NEGATIVE, low) else "neutral"
     damaged = bool(re.search(_DAMAGED, low))
     reason_match = re.search(r"\b(because|as|since|reason|,)\s+(.{3,80})", text, re.I)
-    language = "hindi" if _DEVANAGARI.search(text) else \
-        "hinglish" if len(_HINGLISH.findall(low)) >= 2 else "english"
+    script = next((lang for lang, pat in _SCRIPTS if re.search(pat, text)), None)
+    language = script or ("hindi" if _DEVANAGARI.search(text) else
+                          "telugu" if len(_TELUGU_LATIN.findall(low)) >= 2 else
+                          "hinglish" if len(_HINGLISH.findall(low)) >= 2 else "english")
     return TriageResult(
         intent=intent, order_id=order_id, damaged=damaged,
         reason="damaged" if damaged else (reason_match.group(2).strip() if reason_match else None),

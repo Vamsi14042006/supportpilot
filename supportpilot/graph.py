@@ -35,7 +35,8 @@ from .guardrails import check_user_input, grounding_violations, redact_pii
 from .knowledge import PolicyKnowledgeBase, SemanticCache
 from .llm import BaseLLM, MockLLM
 from .observability import current_tracer
-from .services import SupportServices
+from .fraud import assess_refund_risk
+from .services import NON_RETURNABLE, SupportServices
 from .templates import render_reply
 
 ORDER_INTENTS = {"order_status", "refund_request", "cancel_order"}
@@ -58,6 +59,9 @@ class SupportState(TypedDict, total=False):
     refund: dict | None
     ticket: dict | None
     policy: dict | None
+    photo_verdict: dict | None
+    photo_path: str | None
+    risk: dict | None
     outcome: str
     facts: dict
     reply: str
@@ -130,16 +134,32 @@ class SupportGraph:
 
     @node("refund_check")
     def refund_check(self, s: SupportState) -> dict:
+        photo = s.get("photo_verdict")
+        photo_confirms = bool(photo and photo.get("damaged") and photo.get("confidence", 0) >= 0.7
+                              and photo.get("matches_product", True))
+        claims_damage = bool(s["triage"].get("damaged")) or bool(s.get("photo_path"))
         with current_tracer().span("tool", "check_refund_eligibility", order_id=s["order"]["order_id"]):
-            el = self.services.check_refund_eligibility(s["order"], damaged=s["triage"].get("damaged", False))
-        return {"eligibility": el, **({} if el["eligible"] else {"outcome": "refund_denied"})}
+            el = self.services.check_refund_eligibility(s["order"], damaged=claims_damage or photo_confirms)
+        if not el["eligible"]:
+            return {"eligibility": el, "outcome": "refund_denied"}
+        with current_tracer().span("tool", "assess_refund_risk") as sp:
+            risk = assess_refund_risk(self.services.db, s["customer_id"], s["order"], claims_damage, photo,
+                                      self.services.today)
+            sp.detail.update(score=risk["score"], level=risk["level"])
+        # A damage exception that rests on an unverified photo also needs a human look.
+        unverified_photo = bool(s.get("photo_path")) and not photo and s["order"]["category"] in NON_RETURNABLE
+        el = el | {"review_reason": "amount" if el["requires_approval"] else
+                   "verification" if risk["level"] == "high" or unverified_photo else None}
+        el["needs_review"] = el["review_reason"] is not None
+        return {"eligibility": el, "risk": risk}
 
     @node("auto_refund")
     def auto_refund(self, s: SupportState) -> dict:
         with current_tracer().span("tool", "create_refund", mode="auto"):
             refund = self.services.create_refund(s["customer_id"], s["order"], s["eligibility"]["amount"],
                                                  s["triage"].get("reason") or s["eligibility"]["reason"],
-                                                 "approved", s["thread_id"])
+                                                 "approved", s["thread_id"], s.get("risk"),
+                                                 s.get("photo_verdict"), s.get("photo_path"))
         return {"refund": refund, "outcome": "refund_auto_approved"}
 
     @node("request_approval")
@@ -149,7 +169,8 @@ class SupportGraph:
         with current_tracer().span("tool", "create_refund", mode="pending_approval"):
             refund = self.services.create_refund(s["customer_id"], s["order"], s["eligibility"]["amount"],
                                                  s["triage"].get("reason") or s["eligibility"]["reason"],
-                                                 "pending_approval", s["thread_id"])
+                                                 "pending_approval", s["thread_id"], s.get("risk"),
+                                                 s.get("photo_verdict"), s.get("photo_path"))
         return {"refund": refund, "outcome": "refund_pending"}
 
     @node("cancel")
@@ -246,6 +267,9 @@ class SupportGraph:
                 facts[key] = s[key]
         if s.get("refund"):
             facts["refund"] = {k: s["refund"].get(k) for k in ("refund_id", "amount", "status", "timeline", "note")}
+            facts["refund"]["review_reason"] = (s.get("eligibility") or {}).get("review_reason")
+        if s.get("photo_verdict"):  # what the vision model saw (never the risk score: that stays internal)
+            facts["photo_check"] = {k: s["photo_verdict"].get(k) for k in ("damaged", "description")}
         if s.get("ticket"):
             facts["ticket"] = {k: s["ticket"].get(k) for k in ("ticket_id", "priority", "category")}
         return facts
@@ -278,7 +302,7 @@ class SupportGraph:
         el = s["eligibility"]
         if not el["eligible"]:
             return "compose"
-        return "request_approval" if el["requires_approval"] else "auto_refund"
+        return "request_approval" if el.get("needs_review", el["requires_approval"]) else "auto_refund"
 
     @staticmethod
     def route_after_cache(s: SupportState) -> str:

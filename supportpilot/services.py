@@ -10,6 +10,7 @@ Two principles that matter in real deployments:
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import date, datetime
 
@@ -101,7 +102,8 @@ class SupportServices:
                 "requires_approval": amount > self.auto_refund_limit}
 
     def create_refund(self, customer_id: str, order: dict, amount: int, reason: str,
-                      status: str, thread_id: str | None = None) -> dict:
+                      status: str, thread_id: str | None = None, risk: dict | None = None,
+                      evidence: dict | None = None, photo_path: str | None = None) -> dict:
         """Idempotent: if an active refund exists for the order, return it instead of creating a duplicate
         (protects against retries, double clicks and LangGraph node re-execution)."""
         if order["customer_id"] != customer_id:
@@ -110,10 +112,13 @@ class SupportServices:
         if existing:
             return existing | {"timeline": refund_timeline(order["payment_method"])}
         refund_id = f"REF-{uuid.uuid4().hex[:6].upper()}"
+        risk = risk or {"score": 0, "level": "low", "reasons": []}
         self.db.execute(
             "INSERT INTO refunds (refund_id, order_id, customer_id, amount, reason, status, auto_approved, "
-            "thread_id) VALUES (?,?,?,?,?,?,?,?)",
-            (refund_id, order["order_id"], customer_id, amount, reason, status, int(status == "approved"), thread_id))
+            "thread_id, risk_score, risk_level, risk_reasons, evidence, photo_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (refund_id, order["order_id"], customer_id, amount, reason, status, int(status == "approved"), thread_id,
+             risk["score"], risk["level"], json.dumps(risk["reasons"]), json.dumps(evidence) if evidence else None,
+             photo_path))
         return self.get_refund(refund_id) | {"timeline": refund_timeline(order["payment_method"])}
 
     def get_refund(self, refund_id: str) -> dict | None:
@@ -132,10 +137,14 @@ class SupportServices:
         return self.get_refund(refund_id) | {"timeline": refund_timeline(order["payment_method"])}
 
     def pending_refunds(self) -> list[dict]:
-        return self.db.query(
+        rows = self.db.query(
             "SELECT r.*, o.product, o.category, o.payment_method, c.name AS customer_name FROM refunds r "
             "JOIN orders o USING(order_id) JOIN customers c ON c.customer_id=r.customer_id "
-            "WHERE r.status='pending_approval' ORDER BY r.created_at")
+            "WHERE r.status='pending_approval' ORDER BY r.risk_score DESC, r.created_at")
+        for r in rows:
+            r["risk_reasons"] = json.loads(r["risk_reasons"]) if r.get("risk_reasons") else []
+            r["evidence"] = json.loads(r["evidence"]) if r.get("evidence") else None
+        return rows
 
     # ---------------- cancellation ----------------
     def cancel_order(self, customer_id: str, order: dict) -> dict:
