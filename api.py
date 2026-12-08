@@ -120,12 +120,12 @@ class Question(BaseModel):
 def health():
     reg = registry()
     return {"status": "ok", "llm_provider": settings.llm_provider, "model": reg.llm.model,
-            "stores": len(reg.list_stores())}
+            "stores": len(reg.list_stores(include_all=True))}
 
 
 @app.get("/stores")
 def list_stores():
-    return registry().list_stores()
+    return registry().list_stores(include_all=True)
 
 
 @app.post("/onboarding/extract-rules", dependencies=[Depends(admin_auth)])
@@ -220,6 +220,7 @@ def chat(req: ChatRequest, customer_id: str = Depends(customer_auth), svc: Suppo
         result = svc.chat(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
     except PermissionError as err:
         raise HTTPException(403, str(err))
+    registry().persist()
     if not req.include_trace:
         result.pop("trace", None)
     result.pop("type", None)
@@ -241,6 +242,7 @@ def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth),
             if not req.include_trace:
                 event.pop("trace", None)
             yield f"data: {json.dumps(event, default=str)}\n\n"
+        registry().persist()
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
@@ -278,7 +280,9 @@ def pending_approvals(svc: SupportService = Depends(get_service)):
 @app.post("/admin/approvals/{refund_id}", dependencies=[Depends(admin_auth)])
 def decide(refund_id: str, decision: ApprovalDecision, svc: SupportService = Depends(get_service)):
     try:
-        return svc.resume_refund(refund_id, decision)
+        out = svc.resume_refund(refund_id, decision)
+        registry().persist()
+        return out
     except KeyError:
         raise HTTPException(404, "Refund not found")
     except ValueError as err:
