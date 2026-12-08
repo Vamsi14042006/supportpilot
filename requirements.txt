@@ -17,3 +17,4 @@ pytest>=8.0
 # Optional (CPU is fine, no GPU needed): real semantic embeddings + re-ranker
 # sentence-transformers>=3.0
 psycopg[binary]>=3.2      # permanent storage (DATABASE_URL); optional
+cryptography>=42         # encrypts connector secrets at rest

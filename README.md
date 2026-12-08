@@ -51,7 +51,7 @@ A 14-node **LangGraph** workflow: input guardrails → LLM triage (validated JSO
 | Fraud-risk agent | Refund history, refund rate, photo evidence, value; high risk → owner; customer hears "routine check" | `fraud.py` |
 | Reliability | Structured outputs with repair, rule-based fallbacks when the LLM fails, idempotent refunds/tickets, rate limiting | `llm.py`, `heuristics.py`, `services.py` |
 | Interfaces | Streamlit seller console, FastAPI (SSE streaming, per-store endpoints), MCP server (8 tools), CLI | `ui/`, `api.py`, `mcp_server.py`, `cli.py` |
-| Quality | 99 tests, 22-scenario agent eval (CI fails on safety regressions), GitHub Actions, Docker | `tests/`, `eval/` |
+| Quality | 106 tests, 22-scenario agent eval (CI fails on safety regressions), GitHub Actions, Docker | `tests/`, `eval/` |
 
 ---
 
@@ -59,6 +59,7 @@ A 14-node **LangGraph** workflow: input guardrails → LLM triage (validated JSO
 - **Seller accounts:** sign up / log in (scrypt-hashed passwords); each seller sees only their own stores; anyone can explore the demo store.
 - **Plans:** Free (1 store), Growth ₹999/mo (3 stores), Pro ₹2,499/mo (10 stores), with order and AI-reply limits enforced, and a 14-day free trial. Online payments (Razorpay) are the next step.
 - **One-tap WhatsApp:** COD confirmations open WhatsApp with the message ready (click-to-chat, no Business API needed).
+- **Live Shopify orders:** connect a store with the Client ID and secret from Shopify's Dev Dashboard (client-credentials grant, secret encrypted at rest). New and updated orders sync every 30 seconds, incrementally (`updated_at` watermark), and are scored for COD risk as they arrive. The support agent answers customers about their real orders.
 - **Permanent storage:** set `DATABASE_URL` to a free Postgres (Neon/Supabase). Each store's SQLite files are snapshotted to Postgres after every change and restored on start-up (Litestream-style), so free hosting restarts lose nothing.
 
 ## 🚀 Run it (Windows / Mac / Linux, no GPU)
@@ -82,7 +83,7 @@ python cli.py ask "What is my COD refusal rate by city?"
 python cli.py chat --customer C001                      # support agent in the terminal
 uvicorn api:app                                         # REST API → http://localhost:8000/docs
 python mcp_server.py                                    # MCP tools for Claude Desktop / Cursor
-pytest -q && python eval/run_eval.py                    # 99 tests + 22 agent scenarios
+pytest -q && python eval/run_eval.py                    # 106 tests + 22 agent scenarios
 ```
 
 **Your own data:** CSV columns `order_id, customer_name, phone, product, amount` (required) plus optional `category, payment_method, status, order_date, delivered_date, city, address, pincode, return_reason`. See `data/sample_store/orders.csv`.
