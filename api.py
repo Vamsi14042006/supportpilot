@@ -1,7 +1,8 @@
-"""SupportPilot REST API.   Run:  uvicorn api:app --reload   ->  docs at http://localhost:8000/docs
+"""SellerPilot REST API.   Run:  uvicorn api:app --reload   ->  docs at http://localhost:8000/docs
 
-Auth is simplified for the demo: customers send `X-Customer-Id`, support staff send
-`X-Admin-Key`. In production, replace both with JWT/OAuth from your identity provider.
+Multi-store: send `X-Store-Id` (default: the "shopverse" demo store). Auth is simplified for
+the demo: customers send `X-Customer-Id`, sellers/staff send `X-Admin-Key`. In production,
+replace both with JWT/OAuth and per-store admin keys.
 """
 from __future__ import annotations
 
@@ -13,25 +14,40 @@ from collections import defaultdict, deque
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from supportpilot.analyst import ask as ask_data
 from supportpilot.config import settings
-from supportpilot.schemas import ApprovalDecision
+from supportpilot.insights import draft_listing_fix, returns_report
+from supportpilot.onboarding import extract_rules
+from supportpilot.rto import confirmation_message, cod_queue, store_cod_rto_rate
+from supportpilot.schemas import ApprovalDecision, StoreRules
+from supportpilot.stores import DEMO_ID, StoreRegistry
 from supportpilot.support import SupportService
 
-app = FastAPI(title="SupportPilot API", version="2.0.0",
-              description="Agentic AI customer support: LangGraph workflow, RAG over policies, "
-                          "human-in-the-loop refunds, guardrails and analytics.")
-_service: SupportService | None = None
+app = FastAPI(title="SellerPilot API", version="3.0.0",
+              description="AI operations team for small sellers: support agent (LangGraph + RAG + voice + photo), "
+                          "fraud-risk, COD RTO-risk, returns analyst and safe text-to-SQL, per isolated store.")
+_registry: StoreRegistry | None = None
 _lock = threading.Lock()
 
 
-def get_service() -> SupportService:
-    global _service
+def registry() -> StoreRegistry:
+    global _registry
     with _lock:
-        if _service is None:
-            _service = SupportService.create()
-    return _service
+        if _registry is None:
+            _registry = StoreRegistry()
+    return _registry
+
+
+def store_id(x_store_id: str = Header(DEMO_ID, description="Store (tenant) id")) -> str:
+    if registry().get(x_store_id) is None:
+        raise HTTPException(404, "Unknown store")
+    return x_store_id
+
+
+def get_service(store: str = Depends(store_id)) -> SupportService:
+    return registry().service(store)
 
 
 # ---------------- auth & rate limiting ----------------
@@ -53,10 +69,11 @@ class RateLimiter:
 limiter = RateLimiter()
 
 
-def customer_auth(x_customer_id: str = Header(..., description="Demo auth: C001, C002 or C003")) -> str:
-    if get_service().services.get_customer(x_customer_id) is None:
+def customer_auth(x_customer_id: str = Header(..., description="Demo store: C001-C004"),
+                  svc: SupportService = Depends(get_service)) -> str:
+    if svc.services.get_customer(x_customer_id) is None:
         raise HTTPException(401, "Unknown customer")
-    limiter.check(x_customer_id)
+    limiter.check(f"{svc.store_id}:{x_customer_id}")
     return x_customer_id
 
 
@@ -82,18 +99,119 @@ class ChatRequest(BaseModel):
         return data
 
 
-# ---------------- customer endpoints ----------------
+class NewStore(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    category: str = "general"
+    policy_text: str = Field(..., min_length=40, max_length=20000)
+    orders_csv: str = Field(..., min_length=10, max_length=5_000_000)
+    rules: StoreRules
+
+
+class PolicyIn(BaseModel):
+    policy_text: str = Field(..., min_length=40, max_length=20000)
+
+
+class Question(BaseModel):
+    question: str = Field(..., min_length=3, max_length=500)
+
+
+# ---------------- platform ----------------
 @app.get("/health")
 def health():
-    svc = get_service()
-    return {"status": "ok", "llm_provider": settings.llm_provider, "model": svc.llm.model,
-            "policy_chunks": svc.graph.kb.count()}
+    reg = registry()
+    return {"status": "ok", "llm_provider": settings.llm_provider, "model": reg.llm.model,
+            "stores": len(reg.list_stores())}
 
 
-@app.post("/chat")
-def chat(req: ChatRequest, customer_id: str = Depends(customer_auth)):
+@app.get("/stores")
+def list_stores():
+    return registry().list_stores()
+
+
+@app.post("/onboarding/extract-rules", dependencies=[Depends(admin_auth)])
+def onboarding_extract(body: PolicyIn):
+    rules, how = extract_rules(registry().llm, body.policy_text)
+    return {"rules": rules.model_dump(), "how": how}
+
+
+@app.post("/stores", dependencies=[Depends(admin_auth)])
+def create_store(body: NewStore):
     try:
-        result = get_service().chat(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
+        sid = registry().create_store(body.name, body.policy_text, body.orders_csv, body.rules, body.category)
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    return {"store_id": sid}
+
+
+@app.get("/stores/{sid}/rules", dependencies=[Depends(admin_auth)])
+def get_rules(sid: str):
+    meta = registry().get(sid) or _404()
+    return meta["rules"].model_dump()
+
+
+@app.put("/stores/{sid}/rules", dependencies=[Depends(admin_auth)])
+def put_rules(sid: str, rules: StoreRules):
+    registry().get(sid) or _404()
+    registry().update_rules(sid, rules)
+    return {"status": "saved"}
+
+
+@app.get("/stores/{sid}/customers", dependencies=[Depends(admin_auth)])
+def store_customers(sid: str):
+    db = _svc(sid).db
+    return db.query("SELECT c.customer_id, c.name, c.city, c.tier, COUNT(o.order_id) AS orders FROM customers c "
+                    "JOIN orders o USING(customer_id) GROUP BY c.customer_id ORDER BY MAX(o.order_date) DESC LIMIT 25")
+
+
+# ---------------- seller agents ----------------
+@app.get("/stores/{sid}/cod-risk", dependencies=[Depends(admin_auth)])
+def cod_risk(sid: str):
+    db = _svc(sid).db
+    pre = db.one("SELECT SUM(status='rto') AS r, COUNT(*) AS n FROM orders WHERE payment_method!='COD' AND status IN "
+                 "('rto','delivered')")
+    return {"orders": cod_queue(db), "cod_rto_rate": store_cod_rto_rate(db),
+            "prepaid_rto_rate": (pre["r"] or 0) / pre["n"] if pre and pre["n"] else None}
+
+
+@app.post("/stores/{sid}/cod-risk/{order_id}/message", dependencies=[Depends(admin_auth)])
+def cod_message(sid: str, order_id: str, language: str = "english"):
+    risk = next((o for o in cod_queue(_svc(sid).db) if o["order_id"] == order_id), None)
+    if risk is None:
+        raise HTTPException(404, "No COD order waiting to ship with that id")
+    return {"message": confirmation_message(registry().llm, risk, registry().get(sid)["name"], language)}
+
+
+@app.get("/stores/{sid}/insights", dependencies=[Depends(admin_auth)])
+def insights(sid: str, days: int = 180):
+    return returns_report(_svc(sid).db, registry().llm, days=max(7, min(days, 730)))
+
+
+@app.post("/stores/{sid}/insights/listing-fix", dependencies=[Depends(admin_auth)])
+def listing_fix(sid: str, product: dict):
+    return {"text": draft_listing_fix(registry().llm, product)}
+
+
+@app.post("/stores/{sid}/ask", dependencies=[Depends(admin_auth)])
+def ask(sid: str, body: Question):
+    out = ask_data(registry().llm, _svc(sid).db, body.question)
+    return out | {"rows": [list(r) for r in out["rows"]]}
+
+
+def _svc(sid: str) -> SupportService:
+    if registry().get(sid) is None:
+        _404()
+    return registry().service(sid)
+
+
+def _404():
+    raise HTTPException(404, "Unknown store")
+
+
+# ---------------- customer endpoints ----------------
+@app.post("/chat")
+def chat(req: ChatRequest, customer_id: str = Depends(customer_auth), svc: SupportService = Depends(get_service)):
+    try:
+        result = svc.chat(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
     except PermissionError as err:
         raise HTTPException(403, str(err))
     if not req.include_trace:
@@ -103,9 +221,9 @@ def chat(req: ChatRequest, customer_id: str = Depends(customer_auth)):
 
 
 @app.post("/chat/stream")
-def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth)):
+def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth),
+                svc: SupportService = Depends(get_service)):
     """Server-Sent Events: one event per graph node, then the final reply."""
-    svc = get_service()
     try:
         events = svc.stream(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
         first = next(events)  # surface auth errors before the stream starts
@@ -122,38 +240,39 @@ def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth)):
 
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), customer_id: str = Depends(customer_auth)):
+async def transcribe(file: UploadFile = File(...), customer_id: str = Depends(customer_auth),
+                     svc: SupportService = Depends(get_service)):
     """Speech -> text (Whisper). Works in Telugu, Hindi, Tamil, English and many more languages."""
     audio = await file.read()
     try:
-        return {"text": get_service().transcribe(audio, file.filename or "voice.wav")}
+        return {"text": svc.transcribe(audio, file.filename or "voice.wav")}
     except NotImplementedError as err:
         raise HTTPException(501, str(err))
 
 
 @app.get("/threads/{thread_id}")
-def get_thread(thread_id: str, customer_id: str = Depends(customer_auth)):
+def get_thread(thread_id: str, customer_id: str = Depends(customer_auth), svc: SupportService = Depends(get_service)):
     try:
-        return get_service().get_thread(customer_id, thread_id)
+        return svc.get_thread(customer_id, thread_id)
     except PermissionError as err:
         raise HTTPException(403, str(err))
 
 
 @app.get("/me/orders")
-def my_orders(customer_id: str = Depends(customer_auth)):
-    return get_service().services.list_orders(customer_id)
+def my_orders(customer_id: str = Depends(customer_auth), svc: SupportService = Depends(get_service)):
+    return svc.services.list_orders(customer_id)
 
 
-# ---------------- support-team (admin) endpoints ----------------
+# ---------------- store staff (admin) endpoints ----------------
 @app.get("/admin/approvals", dependencies=[Depends(admin_auth)])
-def pending_approvals():
-    return get_service().services.pending_refunds()
+def pending_approvals(svc: SupportService = Depends(get_service)):
+    return svc.pending_approvals()
 
 
 @app.post("/admin/approvals/{refund_id}", dependencies=[Depends(admin_auth)])
-def decide(refund_id: str, decision: ApprovalDecision):
+def decide(refund_id: str, decision: ApprovalDecision, svc: SupportService = Depends(get_service)):
     try:
-        return get_service().resume_refund(refund_id, decision)
+        return svc.resume_refund(refund_id, decision)
     except KeyError:
         raise HTTPException(404, "Refund not found")
     except ValueError as err:
@@ -161,26 +280,26 @@ def decide(refund_id: str, decision: ApprovalDecision):
 
 
 @app.get("/admin/tickets", dependencies=[Depends(admin_auth)])
-def tickets(status: str = "open"):
-    return get_service().services.list_tickets(status)
+def tickets(status: str = "open", svc: SupportService = Depends(get_service)):
+    return svc.services.list_tickets(status)
 
 
 @app.get("/admin/metrics", dependencies=[Depends(admin_auth)])
-def metrics():
-    return get_service().metrics()
+def metrics(svc: SupportService = Depends(get_service)):
+    return svc.metrics()
 
 
 @app.get("/admin/graph", dependencies=[Depends(admin_auth)])
-def graph():
-    return {"mermaid": get_service().graph.mermaid()}
+def graph(svc: SupportService = Depends(get_service)):
+    return {"mermaid": svc.graph.mermaid()}
 
 
 @app.post("/admin/reset-demo", dependencies=[Depends(admin_auth)])
-def reset_demo():
-    get_service().db.seed()
+def reset_demo(store: str = Depends(store_id)):
+    if store != DEMO_ID:
+        raise HTTPException(400, "Only the demo store can be reset")
+    registry().reset_demo()
     return {"status": "demo data re-seeded"}
 
 
-@app.get("/customers", dependencies=[Depends(admin_auth)])
-def customers():
-    return get_service().db.query("SELECT customer_id, name, city, tier FROM customers")
+_ = ValidationError  # re-exported for clients catching validation errors
