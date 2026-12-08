@@ -36,7 +36,7 @@ from .knowledge import PolicyKnowledgeBase, SemanticCache
 from .llm import BaseLLM, MockLLM
 from .observability import current_tracer
 from .fraud import assess_refund_risk
-from .services import NON_RETURNABLE, SupportServices
+from .services import SupportServices
 from .templates import render_reply
 
 ORDER_INTENTS = {"order_status", "refund_request", "cancel_order"}
@@ -104,6 +104,17 @@ class SupportGraph:
     @node("triage")
     def triage(self, s: SupportState) -> dict:
         t = run_triage(self.llm, s["message"], s.get("history", [])[:-1])
+        # Sellers use their own order-number formats (KK-101, #1043, 100234...). Match any of THIS
+        # customer's own order ids that appear in the message (never other customers' orders).
+        own = {o["order_id"].upper(): o["order_id"] for o in self.services.list_orders(s["customer_id"], 100)}
+        if not t.order_id or t.order_id.upper() not in own:
+            text = re.sub(r"\s+", " ", s["message"].upper())
+            def pattern(oid: str) -> str:  # "KK-101" also matches "kk 101", "KK101", "#KK-101"
+                return r"[\s\-#]*".join(re.escape(p) for p in re.findall(r"[A-Z]+|\d+", oid))
+            hits = [oid for oid in own if re.findall(r"[A-Z]+|\d+", oid)
+                    and re.search(rf"(?<![A-Z0-9]){pattern(oid)}(?![A-Z0-9])", text)]
+            if hits:
+                t.order_id = own[max(hits, key=len)]
         if not t.order_id and t.intent in ORDER_INTENTS and s.get("last_order_id") \
                 and _PRONOUN.search(s["message"]):
             t.order_id = s["last_order_id"]  # resolve "refund it" using conversation context
@@ -147,7 +158,8 @@ class SupportGraph:
                                       self.services.today)
             sp.detail.update(score=risk["score"], level=risk["level"])
         # A damage exception that rests on an unverified photo also needs a human look.
-        unverified_photo = bool(s.get("photo_path")) and not photo and s["order"]["category"] in NON_RETURNABLE
+        unverified_photo = (bool(s.get("photo_path")) and not photo
+                            and s["order"]["category"] in self.services.rules.non_returnable_categories)
         el = el | {"review_reason": "amount" if el["requires_approval"] else
                    "verification" if risk["level"] == "high" or unverified_photo else None}
         el["needs_review"] = el["review_reason"] is not None

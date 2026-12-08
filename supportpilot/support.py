@@ -26,7 +26,7 @@ from .llm import BaseLLM, get_llm
 from .multimodal import text_to_speech, transcribe_audio, verify_damage_photo
 from .schemas import normalise_order_id
 from .observability import Tracer, _current
-from .schemas import ApprovalDecision
+from .schemas import ApprovalDecision, StoreRules
 from .services import SupportServices
 
 # Turns fully handled by the AI (no human needed). Approval decisions are human work, not counted.
@@ -43,7 +43,8 @@ class SupportService:
     # ---------------------------------------------------------------- factory
     @classmethod
     def create(cls, cfg: Settings | None = None, in_memory: bool = False, llm: BaseLLM | None = None,
-               reseed: bool = False, memory_vectors: bool = False) -> "SupportService":
+               reseed: bool = False, memory_vectors: bool = False,
+               rules: "StoreRules | None" = None) -> "SupportService":
         """in_memory: everything in RAM (tests). memory_vectors: keep the database on disk but build the
         small policy index in RAM - lets the CLI/MCP server run alongside the API, because embedded
         (local-folder) Qdrant allows only one process at a time."""
@@ -66,7 +67,7 @@ class SupportService:
             from langgraph.checkpoint.sqlite import SqliteSaver
             data.mkdir(parents=True, exist_ok=True)
             checkpointer = SqliteSaver(sqlite3.connect(data / "checkpoints.db", check_same_thread=False))
-        services = SupportServices(db, cfg.auto_refund_limit_inr)
+        services = SupportServices(db, cfg.auto_refund_limit_inr, rules=rules)
         llm = llm or get_llm(cfg)
         cache = SemanticCache(db, embedder, cfg.semantic_cache_threshold)
         graph = SupportGraph(llm, services, kb, cache, checkpointer, cfg.max_agent_steps)

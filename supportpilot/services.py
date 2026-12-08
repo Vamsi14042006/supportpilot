@@ -5,8 +5,9 @@ Two principles that matter in real deployments:
    customer_id and only returns that customer's data, so a prompt like "show me
    order ORD-1004" from another user fails no matter what the LLM decides
    (prevents IDOR / broken object-level authorization through the agent).
-2. MONEY DECISIONS ARE DETERMINISTIC. Refund eligibility is plain Python rules
-   mirroring the written policy. The LLM explains decisions; it never makes them.
+2. MONEY DECISIONS ARE DETERMINISTIC. Refund eligibility is plain Python applying the store's
+   StoreRules (extracted from the seller's policy and approved by the seller). The LLM explains
+   decisions; it never makes them.
 """
 from __future__ import annotations
 
@@ -15,11 +16,8 @@ import uuid
 from datetime import date, datetime
 
 from .db import Database
+from .schemas import StoreRules
 
-RETURN_WINDOW_DAYS = {"electronics": 7, "books": 7, "fashion": 10, "home": 10}
-NON_RETURNABLE = {"grocery", "personal_care", "gift_card"}
-DAMAGE_REPORT_DAYS = 2
-CANCELLABLE = {"placed", "packed"}
 IN_TRANSIT = {"shipped", "in_transit", "out_for_delivery"}
 
 
@@ -31,10 +29,15 @@ def refund_timeline(payment_method: str) -> str:
 
 
 class SupportServices:
-    def __init__(self, db: Database, auto_refund_limit: int = 1000, today: date | None = None):
+    def __init__(self, db: Database, auto_refund_limit: int = 1000, today: date | None = None,
+                 rules: StoreRules | None = None):
         self.db = db
-        self.auto_refund_limit = auto_refund_limit
+        self.rules = rules or StoreRules(auto_refund_limit_inr=auto_refund_limit)
         self._today = today
+
+    @property
+    def auto_refund_limit(self) -> int:
+        return self.rules.auto_refund_limit_inr
 
     @property
     def today(self) -> date:
@@ -74,8 +77,8 @@ class SupportServices:
         if existing:
             return no(f"a refund ({existing['refund_id']}) for this order already exists with status "
                       f"'{existing['status'].replace('_', ' ')}'.", existing_refund=existing["refund_id"])
-        status = order["status"]
-        if status in CANCELLABLE:
+        status, rules = order["status"], self.rules
+        if status in rules.cancellable_statuses:
             return no("this order hasn't shipped yet. You can cancel it instead and get a full refund.",
                       suggest="cancel_order")
         if status in IN_TRANSIT:
@@ -86,17 +89,18 @@ class SupportServices:
 
         days = (self.today - date.fromisoformat(order["delivered_date"])).days
         category = order["category"]
-        if damaged and days <= DAMAGE_REPORT_DAYS:
-            basis = "damaged item reported within 48 hours"
-        elif category in NON_RETURNABLE:
+        window = rules.return_window_days.get(category, rules.default_return_window_days)
+        hours = rules.damage_report_days * 24
+        if damaged and days <= rules.damage_report_days:
+            basis = f"damaged item reported within {hours} hours"
+        elif category in rules.non_returnable_categories:
             return no(f"{category.replace('_', ' ')} items are non-returnable unless they arrive damaged "
-                      "and are reported within 48 hours of delivery.")
-        elif days > RETURN_WINDOW_DAYS.get(category, 7):
-            window = RETURN_WINDOW_DAYS.get(category, 7)
+                      f"and are reported within {hours} hours of delivery.")
+        elif days > window:
             return no(f"the {window}-day return window for {category} items has ended "
                       f"(delivered {days} days ago).")
         else:
-            basis = f"within the {RETURN_WINDOW_DAYS.get(category, 7)}-day return window"
+            basis = f"within the {window}-day return window"
         amount = int(order["amount"])
         return {"eligible": True, "reason": basis, "amount": amount,
                 "requires_approval": amount > self.auto_refund_limit}
@@ -150,7 +154,7 @@ class SupportServices:
     def cancel_order(self, customer_id: str, order: dict) -> dict:
         if order["customer_id"] != customer_id:
             raise PermissionError("order does not belong to customer")
-        if order["status"] not in CANCELLABLE:
+        if order["status"] not in self.rules.cancellable_statuses:
             reason = ("it has already been cancelled." if order["status"] == "cancelled" else
                       f"order {order['order_id']} has already shipped, so it can't be cancelled. You can refuse "
                       "the delivery or request a return after it arrives.")

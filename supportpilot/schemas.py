@@ -34,7 +34,9 @@ class TriageResult(BaseModel):
     @field_validator("order_id", mode="before")
     @classmethod
     def _norm(cls, v):
-        return normalise_order_id(v) if isinstance(v, str) else None
+        if not isinstance(v, str) or not v.strip():
+            return None
+        return normalise_order_id(v) or v.strip().upper()[:40]  # keep sellers' own formats (KK-101, #1043)
 
 
 class ApprovalDecision(BaseModel):
@@ -49,3 +51,30 @@ class PhotoVerdict(BaseModel):
     confidence: float = Field(..., ge=0, le=1)
     matches_product: bool = Field(True, description="False if the photo clearly shows a different kind of item")
     description: str = Field("", description="One sentence describing what is visible")
+
+
+class StoreRules(BaseModel):
+    """A seller's return/refund policy as machine-checkable rules (policy-as-code).
+    Extracted by the onboarding agent from the seller's own policy text, then reviewed by the seller."""
+    return_window_days: dict[str, int] = Field(
+        default_factory=lambda: {"electronics": 7, "books": 7, "fashion": 10, "home": 10},
+        description="Return window in days per product category (lowercase category names)")
+    default_return_window_days: int = Field(7, ge=0, le=90)
+    non_returnable_categories: list[str] = Field(default_factory=lambda: ["grocery", "personal_care", "gift_card"])
+    damage_report_days: int = Field(2, ge=0, le=30, description="Days to report damaged items (exception)")
+    auto_refund_limit_inr: int = Field(1000, ge=0, le=100000, description="Refunds above this need a human")
+    cancellable_statuses: list[str] = Field(default_factory=lambda: ["placed", "packed"])
+    cod_available: bool = True
+
+    @field_validator("return_window_days")
+    @classmethod
+    def _windows(cls, v: dict[str, int]) -> dict[str, int]:
+        clean = {str(k).strip().lower().replace(" ", "_"): int(d) for k, d in v.items()}
+        if any(d < 0 or d > 90 for d in clean.values()):
+            raise ValueError("return windows must be between 0 and 90 days")
+        return clean
+
+    @field_validator("non_returnable_categories", "cancellable_statuses")
+    @classmethod
+    def _lower(cls, v: list[str]) -> list[str]:
+        return sorted({str(x).strip().lower().replace(" ", "_") for x in v if str(x).strip()})

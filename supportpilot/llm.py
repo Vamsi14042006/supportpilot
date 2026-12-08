@@ -46,6 +46,7 @@ class LLMResponse:
 
 class BaseLLM:
     model = "base"
+    offline = False  # True for the rule-based demo mode (no real model behind it)
 
     def _chat(self, messages, tools, temperature, json_mode) -> LLMResponse:
         raise NotImplementedError
@@ -161,6 +162,7 @@ class MockLLM(BaseLLM):
     """Imitates each agent role (selected by a 'ROLE: x' marker in the system prompt)."""
 
     model = "mock-llm"
+    offline = True
 
     def _chat(self, messages, tools, temperature, json_mode) -> LLMResponse:
         from .heuristics import heuristic_triage
