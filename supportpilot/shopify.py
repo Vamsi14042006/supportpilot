@@ -48,8 +48,15 @@ def normalise_shop(shop: str) -> str:
     return s
 
 
-def is_cod(gateways: list[str]) -> bool:
-    return any(re.search(r"cash|cod\b|cod\)", g or "", re.I) for g in gateways or [])
+def is_cod(gateways: list[str], tags: list[str] | None = None, financial: str | None = None) -> bool:
+    """COD if the gateway says so, the seller tagged it "COD", or it's a manual order still awaiting payment
+    (how phone/WhatsApp COD orders are usually entered in the Shopify admin)."""
+    if any(re.search(r"cash|cod\b|cod\)", g or "", re.I) for g in gateways or []):
+        return True
+    if any((t or "").strip().lower() in ("cod", "cash on delivery") for t in tags or []):
+        return True
+    manual = all((g or "manual").lower() in ("manual", "") for g in gateways or [])
+    return manual and (financial or "").upper() in ("PENDING", "AUTHORIZED")
 
 
 def map_order(o: dict) -> dict:
@@ -89,7 +96,8 @@ def map_order(o: dict) -> dict:
         "phone": phone, "email": email, "customer_key": cust.get("id") or "",
         "product": product, "category": category.lower(),
         "amount": float(((o.get("totalPriceSet") or {}).get("shopMoney") or {}).get("amount") or 0),
-        "payment_method": "COD" if is_cod(o.get("paymentGatewayNames")) else "Prepaid",
+        "payment_method": "COD" if is_cod(o.get("paymentGatewayNames"), o.get("tags"),
+                                          o.get("displayFinancialStatus")) else "Prepaid",
         "status": status, "order_date": (o.get("createdAt") or "")[:10], "expected_date": eta,
         "delivered_date": delivered, "courier": track.get("company"), "tracking_id": track.get("number"),
         "city": ship.get("city") or "", "pincode": ship.get("zip") or "",
