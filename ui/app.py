@@ -35,7 +35,7 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-3.1"
+APP_VERSION = "sellerpilot-4.0"
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
@@ -198,6 +198,28 @@ div[data-testid="stChatMessage"] {border-radius: 14px;}
 .strip .sp {margin-top:6px; height:30px;}
 .todo .ic {flex:none; width:38px; height:38px; border-radius:50%; background:#FDF3DC; display:flex;
   align-items:center; justify-content:center; font-size:18px;}
+.lead {font-size:1.12rem; color:#C3D9D5; max-width:56ch; margin:10px 0 0 0;}
+.hero.big {padding:44px 40px; align-items:center;}
+.hero.big h1 {font-size:2.9rem; max-width:18ch;}
+.hero .facts {display:flex; gap:26px; flex-wrap:wrap;}
+.hero .facts div b {display:block; font:800 2rem/1 'Bricolage Grotesque', sans-serif; color:#F2B53A;}
+.hero .facts div span {font-size:0.85rem; color:#C3D9D5;}
+.grid3 {display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px; margin: 4px 0 8px 0;}
+@media (max-width: 900px) {.grid3 {grid-template-columns: 1fr;}}
+.agent .ico {width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center;
+  font-size:20px; background:#E3F1EF; margin-bottom:10px;}
+.steps {display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px;}
+@media (max-width: 900px) {.steps {grid-template-columns: 1fr;}}
+.steps div {border-top: 3px solid #F2B53A; padding: 12px 2px 0 0;}
+.steps b {font: 750 1.5rem 'Bricolage Grotesque', sans-serif; color:#0B6E75; display:block;}
+.check {display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid #E7EDEB;}
+.check:last-child {border-bottom:none;}
+.check .dot {width:26px; height:26px; border-radius:50%; flex:none; display:flex; align-items:center;
+  justify-content:center; font-size:14px; font-weight:700; border:2px solid #C9D6D3; color:#7D8C8D;}
+.check.done .dot {background:#0E7A55; border-color:#0E7A55; color:#fff;}
+.check.done .t {color:#5E6F70; text-decoration: line-through;}
+.check .t {flex:1;}
+.checklist {background:#fff; border:1px solid #DCE4E2; border-radius:14px; margin: 0 0 18px 0;}
 .ringwrap {flex:none; text-align:center; width:78px;}
 .ringwrap span {display:block; font-size:0.72rem; font-weight:600; margin-top:-2px;}
 </style>
@@ -436,8 +458,13 @@ live = health["llm_provider"] != "mock"
 
 # ================================================================ overview
 def overview() -> None:
+    if not require_store("Welcome to SellerPilot"):
+        return
     hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greet = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
+    n_orders = backend.order_count(store)
+    if store != DEMO and not setup_checklist(backend.connection(store), n_orders) and n_orders == 0:
+        return
     if store == DEMO and not user_id() and backend.mode != "api":
         a, b = st.columns([5, 1], vertical_alignment="center")
         a.info("You're exploring a demo store with sample data. Create a free account to add your own store.",
@@ -552,6 +579,8 @@ def render_meta(meta: dict) -> None:
 
 
 def support() -> None:
+    if not require_store("Customer support"):
+        return
     custs = backend.customers(store)
     if store == DEMO:
         cmap = dict(DEMO_CUSTOMERS)
@@ -665,9 +694,12 @@ def support() -> None:
 
 # ================================================================ COD risk
 def cod_risk() -> None:
+    if not require_store("COD risk"):
+        return
     header("COD risk", "Every cash-on-delivery order is scored before it ships, using your own history. Confirm the "
            "risky ones and stop paying shipping both ways.")
     data = backend.cod_queue(store)
+    conn = backend.connection(store)
     q = data["orders"]
     high = [o for o in q if o["level"] == "high"]
     strip([
@@ -705,6 +737,13 @@ def cod_risk() -> None:
                 f'{inr(o["amount"])}</div><div class="meta" style="text-align:right">likely loss {inr(o["expected_loss_inr"])}'
                 f'</div></div></div>{reasons}<div class="action">{esc(o["action"])}</div></div></div>',
                 unsafe_allow_html=True)
+            if o["level"] != "low" and conn and st.button("Tag in Shopify", key=f"tag_{o['order_id']}",
+                                                         icon=":material/sell:"):
+                try:
+                    tags = backend.tag_order(store, o["order_id"], ["cod-verify", f"rto-risk-{o['level']}"])
+                    st.toast(f"{o['order_id']} tagged in Shopify: {', '.join(tags)}", icon=":material/sell:")
+                except ShopifyError as err:
+                    st.error(str(err))
             if o["level"] != "low" and st.button("Draft WhatsApp confirmation", key=f"msg_{o['order_id']}",
                                                  icon=":material/chat:"):
                 st.session_state[f"msgtxt_{store}_{o['order_id']}"] = backend.cod_message(store, o, lang)
@@ -719,6 +758,8 @@ def cod_risk() -> None:
 
 # ================================================================ return insights
 def return_insights() -> None:
+    if not require_store("Return insights"):
+        return
     header("Return insights", "Every return reason is read and grouped into root causes per product, with the fix "
            "and the money it saves.")
     rep = backend.insights(store)
@@ -767,6 +808,8 @@ def return_insights() -> None:
 
 # ================================================================ ask your data
 def ask_data() -> None:
+    if not require_store("Ask your data"):
+        return
     header("Ask your data", "Ask about your business in plain words. The AI writes a read-only query, runs it on this "
            "store's data and explains the answer. It can't change data or see customers' phone numbers, emails or "
            "addresses.")
@@ -801,6 +844,8 @@ def ask_data() -> None:
 
 # ================================================================ approvals & tickets
 def approvals() -> None:
+    if not require_store("Approvals & tickets"):
+        return
     password = os.getenv("DASHBOARD_PASSWORD", "")
     if password and store == DEMO and st.session_state.get("dash_ok") is not True:
         header("Approvals & tickets", "For the store owner and staff only.")
@@ -904,44 +949,47 @@ def rules_editor(rules: dict, key: str) -> dict:
             "cod_available": rules.get("cod_available", True)}
 
 
+def rules_tab() -> None:
+    rules = backend.rules(store)
+    edited = rules_editor(rules, f"edit_{store}")
+    demo_locked = store == DEMO and backend.mode != "api"
+    if demo_locked:
+        st.caption("The demo store's rules are shared by every visitor, so they're read-only. Your own store's "
+                   "rules can be changed here any time.")
+    if st.button("Save rules", type="primary", icon=":material/save:", disabled=demo_locked):
+        backend.update_rules(store, edited)
+        st.success("Saved. The support agent uses the new rules from the next message.")
+
+
 def setup() -> None:
-    header("Store setup", "Add your store in two minutes. Paste your return policy and upload your orders; the "
-           "onboarding agent turns the policy into rules, and you check them before anything goes live.")
-    tab_new, tab_live, tab_rules = st.tabs(["Add a new store", "Connect Shopify (live orders)",
-                                            f"Rules for {names[store]}"])
-    with tab_live:
-        connect_tab()
-    with tab_rules:
-        rules = backend.rules(store)
-        edited = rules_editor(rules, f"edit_{store}")
-        demo_locked = store == DEMO and backend.mode != "api"
-        if demo_locked:
-            st.caption("The demo store's rules are shared by every visitor, so they're read-only. Your own store's "
-                       "rules can be changed here any time.")
-        if st.button("Save rules", type="primary", icon=":material/save:", disabled=demo_locked):
-            backend.update_rules(store, edited)
-            st.success("Saved. The support agent uses the new rules from the next message.")
+    header("Store setup", "Create a store, connect it to Shopify for live orders, and check the rules your AI "
+           "team follows.")
+    if store:
+        tab_new, tab_live, tab_rules = st.tabs(["Add a new store", "Connect Shopify (live orders)",
+                                                f"Rules for {names[store]}"])
+        with tab_live:
+            connect_tab()
+    else:
+        tab_new, tab_rules = st.container(), None
+    if tab_rules is not None:
+        with tab_rules:
+            rules_tab()
     with tab_new:
         if backend.mode != "api" and not user_id():
             st.info("Create a free account first, so your store and your customers' data stay private to you.",
                     icon=":material/lock:")
             st.button("Sign up free", type="primary", on_click=go, args=("account",), key="setup_signup")
             return
-        sample_policy = (ROOT / "data" / "sample_store" / "policy.md").read_text(encoding="utf-8")
-        sample_csv = (ROOT / "data" / "sample_store" / "orders.csv").read_text(encoding="utf-8")
-        st.caption("No data handy? The form is filled with a sample saree shop. You can also download its orders CSV "
-                   "as a template.")
-        st.download_button("Sample orders CSV", sample_csv, "sample_orders.csv", "text/csv",
-                           icon=":material/download:")
         a, b = st.columns(2)
-        name = a.text_input("Store name", value="Kalamkari Kraft")
+        name = a.text_input("Store name", placeholder="e.g. Kalamkari Kraft")
         category = b.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
                                                      "grocery", "multi-category"])
-        policy = st.text_area("Your return and refund policy (copy it from your website)", value=sample_policy,
-                              height=200)
+        policy = st.text_area("Your return and refund policy (copy it from your website)", height=200,
+                              placeholder="e.g. We accept returns within 7 days of delivery for unused items. "
+                                          "Refunds go to the original payment method within 5-7 days...")
         source = st.radio("Where do your orders come from?", ["shopify", "csv"], horizontal=True,
                           format_func=lambda x: "Shopify (live, recommended)" if x == "shopify" else
-                          "CSV file (or use the sample)")
+                          "Upload a CSV export")
         up = None if source == "shopify" else st.file_uploader("Your orders (CSV export)", type=["csv"],
                               help="Required columns: order_id, customer_name, phone, product, amount. Optional: "
                                    "category, payment_method, status, order_date, delivered_date, city, address, "
@@ -955,7 +1003,10 @@ def setup() -> None:
                        "Check and edit before going live.")
             final = rules_editor(proposed, "new")
             if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
-                csv_text = "" if source == "shopify" else (up.getvalue().decode("utf-8-sig") if up else sample_csv)
+                if source == "csv" and up is None:
+                    st.warning("Upload your orders CSV, or choose Shopify.")
+                    st.stop()
+                csv_text = "" if source == "shopify" else up.getvalue().decode("utf-8-sig")
                 try:
                     sid = backend.create_store(name, category, policy, csv_text, final, user_id=user_id())
                 except LimitError as err:
@@ -973,8 +1024,9 @@ def setup() -> None:
 
 SHOPIFY_STEPS = """
 1. Go to **dev.shopify.com/dashboard**, sign in, and create a free **development store** (Stores → Create store).
-2. In the same dashboard, click **Create app**. Under **Access**, pick the scopes **read_orders** and
-   **read_customers**, and in **Protected customer data** allow name, email, phone and address.
+2. In the same dashboard, click **Create app**. Under **Access**, pick the scopes **read_orders**,
+   **write_orders** (so SellerPilot can tag risky orders) and **read_customers**, and in **Protected customer
+   data** allow name, email, phone and address.
 3. **Release** the app version, then **Install** it on your development store.
 4. Open the app's **Settings** and copy the **Client ID** and **Client secret**.
 5. Paste them below with your store address (like `my-shop.myshopify.com`) and click **Connect**.
@@ -1175,8 +1227,83 @@ def account() -> None:
             st.session_state.pop(k, None)
         st.rerun()
 
+
+# ================================================================ landing (visitors)
+FEATURES = [
+    ("📦", "COD risk, before you ship", "Every cash-on-delivery order is scored from your own history: pincode, "
+     "buyer record and address quality. Risky ones get a WhatsApp confirmation and a tag in Shopify."),
+    ("💬", "A support agent that knows your rules", "Answers customers in Hindi, Telugu, Tamil or English, tracks "
+     "orders, and handles refunds by your policy. Big refunds wait for you."),
+    ("↩️", "Why things come back", "Reads every return reason, finds the root cause per product, and writes the "
+     "listing fix, with the rupees it saves."),
+    ("🕵️", "Fraud checks", "Spots serial returners and photo mismatches, and sends them to you instead of paying out."),
+    ("🧠", "Ask your data", "Ask plain questions like 'COD refusals by city' and get answers from your store. "
+     "Read-only, and private data stays hidden."),
+    ("🔌", "Live from Shopify", "Connect once. New orders arrive within 30 seconds; no spreadsheets."),
+]
+
+
+def landing() -> None:
+    st.markdown(
+        '<div class="hero big"><div><h1>Stop paying shipping twice on COD orders.</h1><p class="lead">SellerPilot '
+        'is an AI operations team for Indian online sellers. It scores every COD order before it ships, answers '
+        'your customers, and finds why products come back, using your live Shopify orders.</p></div>'
+        '<div class="facts"><div><b>28–35%</b><span>of COD orders come back</span></div><div><b>4–8%</b>'
+        '<span>of prepaid orders do</span></div></div></div>', unsafe_allow_html=True)
+    a, b, _ = st.columns([1, 1, 3])
+    a.button("Start free", type="primary", icon=":material/rocket_launch:", on_click=go, args=("account",),
+             width="stretch", key="hero_start")
+    b.button("Log in", icon=":material/login:", on_click=go, args=("account",), width="stretch", key="hero_login")
+    st.caption("Industry benchmarks for Indian D2C brands. Free plan, no card needed.")
+    section("What your AI team does")
+    st.markdown('<div class="grid3">' + "".join(
+        f'<div class="agent"><div class="ico">{i}</div><b>{esc(t)}</b><p>{esc(d)}</p></div>' for i, t, d in FEATURES)
+        + "</div>", unsafe_allow_html=True)
+    section("Up and running in three steps")
+    st.markdown('<div class="steps"><div><b>1</b><strong>Connect Shopify</strong><p class="meta">Paste your app '
+                'credentials. Orders sync every 30 seconds.</p></div><div><b>2</b><strong>Check your rules</strong>'
+                '<p class="meta">The AI reads your return policy and turns it into rules you approve.</p></div><div>'
+                '<b>3</b><strong>Act on what matters</strong><p class="meta">Confirm risky COD orders, approve big '
+                'refunds, fix the listings that cause returns.</p></div></div>', unsafe_allow_html=True)
+    section("Plans", "Start free. Paid plans have a 14-day free trial.")
+    plan_cards(None)
+
+
+def setup_checklist(conn: dict | None, orders: int) -> bool:
+    """First-run checklist. Returns True when the store is fully set up."""
+    items = [("Create your account", True), ("Create your store", True),
+             ("Connect Shopify for live orders", bool(conn)), ("Receive your first live order", orders > 0)]
+    if all(done for _, done in items):
+        return True
+    rows = "".join(f'<div class="check {"done" if d else ""}"><div class="dot">{"✓" if d else n}</div>'
+                   f'<div class="t">{esc(t)}</div></div>' for n, (t, d) in enumerate(items, 1))
+    section("Finish setting up", "Your dashboard fills in as soon as live orders arrive.")
+    st.markdown(f'<div class="checklist">{rows}</div>', unsafe_allow_html=True)
+    if not conn:
+        st.button("Connect Shopify", type="primary", icon=":material/link:", on_click=go, args=("setup",),
+                  key="chk_connect")
+    else:
+        st.info("Place a test order in your Shopify store. It shows up here within 30 seconds.",
+                icon=":material/shopping_bag:")
+    return False
+
+
+def require_store(title: str) -> bool:
+    """Every working page needs a store with data; otherwise show the next step instead of an empty page."""
+    if store:
+        return True
+    header(title, "Create your store first. It takes two minutes.")
+    st.button("Create my store", type="primary", icon=":material/add_business:", on_click=go, args=("setup",),
+              key=f"need_{title}")
+    return False
+
 # ================================================================ navigation & sidebar
+if user_id() and current_user() is None:
+    st.session_state.pop("user_id", None)
+visitor = backend.mode != "api" and not user_id() and not backend.show_demo
+
 PAGES = {
+    "home": ("Home", ":material/home:", landing),
     "overview": ("Overview", ":material/space_dashboard:", overview),
     "support": ("Customer support", ":material/forum:", support),
     "cod": ("COD risk", ":material/local_shipping:", cod_risk),
@@ -1187,8 +1314,10 @@ PAGES = {
     "account": ("Plans & account", ":material/account_circle:", account),
     "how": ("How it works", ":material/schema:", how),
 }
-pages = {k: st.Page(fn, title=t, icon=i, default=k == "overview", **({} if k == "overview" else {"url_path": k}))
-         for k, (t, i, fn) in PAGES.items()}
+visible = ["home", "account", "how"] if visitor else [k for k in PAGES if k != "home"]
+default = visible[0]
+pages = {k: st.Page(PAGES[k][2], title=PAGES[k][0], icon=PAGES[k][1], default=k == default,
+                    **({} if k == default else {"url_path": k})) for k in visible}
 current = st.navigation(list(pages.values()), position="hidden")
 
 # The store picker is a widget; switching pages before it is drawn would drop its value, so keep a plain copy.
@@ -1197,7 +1326,8 @@ if "_switch_store" in st.session_state:
 elif "store" in st.session_state:
     st.session_state["active_store"] = st.session_state["store"]
 if "_goto" in st.session_state:
-    st.switch_page(pages[st.session_state.pop("_goto")])
+    target = st.session_state.pop("_goto")
+    st.switch_page(pages.get(target) or pages["account" if visitor else "overview"])
 
 with st.sidebar:
     st.markdown('<div class="brand"><div class="mark">₹</div><div><b>SellerPilot</b><small>Your AI operations team'
@@ -1206,33 +1336,32 @@ with st.sidebar:
     if me:
         st.markdown(f'<div class="mode live"><i></i>{esc(me["name"])}, {esc(PLANS[me["effective_plan"]]["name"])} '
                     'plan</div>', unsafe_allow_html=True)
-    if live:
-        st.markdown(f'<div class="mode live"><i></i>Live AI: {esc(health["model"])}</div>', unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="mode demo"><i></i>Demo AI (rule-based)</div>', unsafe_allow_html=True)
-    if user_id() and current_user() is None:
-        st.session_state.pop("user_id", None)
-    stores = backend.stores(user_id())
+    stores = [] if visitor else backend.stores(user_id())
     ids = [s["store_id"] for s in stores]
     names = {s["store_id"]: s["name"] for s in stores}
-    if st.session_state.get("store") not in ids:
-        keep = st.session_state.get("active_store")
-        st.session_state["store"] = keep if keep in ids else ids[0]
-    store = st.selectbox("Store", ids, format_func=names.get, key="store")
-    st.session_state["active_store"] = store
-    live_sync(store)
-    if backend.mode != "api" and not me:
-        st.button("Sign up free", icon=":material/person_add:", width="stretch", type="primary", on_click=go,
+    store = None
+    if ids:
+        if st.session_state.get("store") not in ids:
+            keep = st.session_state.get("active_store")
+            st.session_state["store"] = keep if keep in ids else ids[0]
+        store = st.selectbox("Store", ids, format_func=names.get, key="store")
+        st.session_state["active_store"] = store
+        live_sync(store)
+    if visitor:
+        st.button("Start free", icon=":material/person_add:", width="stretch", type="primary", on_click=go,
                   args=("account",), key="sb_signup")
+        groups = (("", ["home", "account", "how"]),)
     else:
-        st.button("Add your store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
-    for label, keys in (("Today", ["overview"]), ("Your AI team", ["support", "cod", "returns", "ask"]),
-                        ("Your desk", ["approvals", "setup", "account"]), ("About", ["how"])):
-        st.markdown(f'<div class="navlabel">{label}</div>', unsafe_allow_html=True)
+        st.button("Add a store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
+        groups = (("Today", ["overview"]), ("Your AI team", ["support", "cod", "returns", "ask"]),
+                  ("Your desk", ["approvals", "setup", "account"]), ("About", ["how"]))
+    for label, keys in groups:
+        if label:
+            st.markdown(f'<div class="navlabel">{label}</div>', unsafe_allow_html=True)
         for k in keys:
             st.page_link(pages[k], width="stretch")
-    if not live:
-        st.caption("Add an `LLM_API_KEY` secret to switch on the real model, voice and photo checks.")
+    st.markdown(f'<div class="mode {"live" if live else "demo"}" style="margin-top:14px"><i></i>'
+                f'{"AI: " + esc(health["model"]) if live else "AI in basic mode"}</div>', unsafe_allow_html=True)
     st.caption(f"[Code on GitHub]({GITHUB_URL})")
 
 current.run()

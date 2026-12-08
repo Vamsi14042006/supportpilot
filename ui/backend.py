@@ -44,8 +44,17 @@ class LocalBackend:
         return {"llm_provider": self.settings.llm_provider, "model": self.llm.model,
                 "permanent_storage": bool(self.reg.snapshots), "accounts": True}
 
+    show_demo = os.getenv("SHOW_DEMO", "").lower() in ("1", "true", "yes")
+
     def stores(self, user_id=None):
-        return self.reg.list_stores(user_id)
+        return self.reg.list_stores(user_id, include_demo=self.show_demo)
+
+    def order_count(self, store):
+        return self.svc(store).db.one("SELECT COUNT(*) AS n FROM orders")["n"]
+
+    def tag_order(self, store, order_id, tags):
+        out = self.reg.tag_order(store, order_id, tags)
+        return out
 
     def can_access(self, store, user_id):
         return self.reg.can_access(store, user_id)
@@ -208,7 +217,11 @@ class HttpBackend:
     def _no_accounts(self, *a, **k):
         raise NotImplementedError("Seller accounts are available when the app runs without API_URL.")
 
-    signup = login = user = start_trial = usage = connect_shopify = disconnect = _no_accounts
+    signup = login = user = start_trial = usage = connect_shopify = disconnect = tag_order = _no_accounts
+    show_demo = True
+
+    def order_count(self, store):
+        return 1
 
     def connection(self, store):
         return None
