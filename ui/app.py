@@ -154,7 +154,7 @@ h1, h2, h3 {letter-spacing: -0.015em;}
 .score.low {background:#E1F4EC; color:#0E6B4B;}
 .order .body {flex:1; min-width:0;}
 .order .amt {font: 700 1.3rem 'Bricolage Grotesque', sans-serif; text-align:right; white-space:nowrap;}
-.action {margin-top: 8px; font-weight: 600; color:#132A2C;}
+.action {margin-top: 8px; font-weight: 600; font-size: 0.95rem; color:#0B4F54;}
 
 .agent {background:#FFFFFF; border:1px solid #DCE4E2; border-radius:12px; padding: 14px 16px; height: 100%;}
 .agent b {font: 650 1.02rem 'Bricolage Grotesque', sans-serif;}
@@ -195,8 +195,9 @@ def section(title: str, sub: str = "") -> None:
                 unsafe_allow_html=True)
 
 
-def show_chart(chart, height: int) -> None:
-    chart = (chart.properties(height=height, background="transparent")
+def show_chart(chart, height: int, right_pad: int = 5) -> None:
+    chart = (chart.properties(height=height, background="transparent",
+                              padding={"left": 5, "top": 5, "bottom": 5, "right": right_pad})
              .configure_view(stroke=None)
              .configure_axis(labelFont=BODY_FONT, titleFont=BODY_FONT, labelColor=MUTED, titleColor=MUTED,
                              labelFontSize=12, titleFontSize=12, titleFontWeight=500, gridColor=GRID,
@@ -235,7 +236,7 @@ def orders_chart(monthly: list[dict]) -> None:
     last = df[df["month"] == df["month"].max()]
     ends = alt.Chart(last).mark_text(align="left", dx=9, fontSize=12, fontWeight=600, color=INK).encode(
         x=x, y=y, text="payment:N")
-    show_chart(lines + points + ends, 250)
+    show_chart(lines + points + ends, 250, right_pad=62)
 
 
 def go(page: str, **extra) -> None:
