@@ -69,6 +69,30 @@ class LocalBackend:
     def disconnect(self, store):
         self.reg.disconnect(store)
 
+    # ---- one-click Shopify connect
+    def shopify_ready(self):
+        from supportpilot.stores import shopify_app
+        return bool(shopify_app()[0] and shopify_app()[1])
+
+    def shopify_connect_url(self, user_id, shop, store=None):
+        from supportpilot.shopify import authorize_url
+        from supportpilot.stores import shopify_app
+        import os
+        if not user_id:
+            raise PermissionError("Sign in first.")
+        if store and not self.reg.can_access(store, user_id):
+            raise PermissionError("That store isn't yours.")
+        redirect = os.getenv("APP_URL", "https://vamsi-supportpilot.streamlit.app/")
+        return authorize_url(shop, shopify_app()[0], redirect, self.reg.oauth_state(user_id, store))
+
+    def finish_shopify(self, params):
+        def check(uid):
+            user = self.accounts.get(uid)
+            if user is None:
+                raise PermissionError("Account not found. Sign in and try again.")
+            self.accounts.check_new_store(user, self.reg.owned_count(uid), 0)
+        return self.reg.finish_oauth(params, owner_check=check)
+
     def sync(self, store, force=False):
         return self.reg.sync(store, force=force)
 
@@ -257,6 +281,9 @@ class HttpBackend:
 
     def connection(self, store):
         return None
+
+    def shopify_ready(self):
+        return False
 
     def sync(self, store, force=False):
         return None

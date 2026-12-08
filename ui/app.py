@@ -36,7 +36,7 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-4.1"
+APP_VERSION = "sellerpilot-4.2"
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
@@ -956,22 +956,24 @@ def approvals() -> None:
 def rules_editor(rules: dict, key: str) -> dict:
     cats = sorted(set(rules["return_window_days"]) | {"fashion", "electronics", "home", "beauty", "jewellery",
                                                       "books", "grocery"})
+    nonret = st.multiselect("Non-returnable categories", sorted(set(cats) | {"personal_care", "gift_card"}),
+                            default=rules["non_returnable_categories"], key=f"{key}_nr")
     st.markdown("**Return window per category (days)**")
     cols = st.columns(4)
     windows = {}
-    for i, cat in enumerate(cats):
-        val = cols[i % 4].number_input(cat.replace("_", " ").title(), 0, 90,
-                                       int(rules["return_window_days"].get(cat, rules["default_return_window_days"])),
+    for i, cat in enumerate(c for c in cats if c not in nonret):
+        val = cols[i % 4].number_input(cat.replace("_", " ").title(), 1, 90,
+                                       max(1, int(rules["return_window_days"].get(cat) or
+                                                  rules["default_return_window_days"] or 7)),
                                        key=f"{key}_w_{cat}")
         windows[cat] = int(val)
     a, b, c = st.columns(3)
-    default = a.number_input("Any other category (days)", 0, 90, int(rules["default_return_window_days"]),
+    default = a.number_input("Any other category (days)", 1, 90, max(1, int(rules["default_return_window_days"] or 7)),
                              key=f"{key}_def")
     limit = b.number_input("Auto-approve refunds up to ₹", 0, 100000, int(rules["auto_refund_limit_inr"]), step=100,
                            key=f"{key}_lim")
-    dmg = c.number_input("Report damage within (days)", 0, 30, int(rules["damage_report_days"]), key=f"{key}_dmg")
-    nonret = st.multiselect("Non-returnable categories", sorted(set(cats) | {"personal_care", "gift_card"}),
-                            default=rules["non_returnable_categories"], key=f"{key}_nr")
+    dmg = c.number_input("Report damage within (days)", 1, 30, max(1, int(rules["damage_report_days"] or 2)),
+                         key=f"{key}_dmg")
     return {"return_window_days": {k: v for k, v in windows.items() if k not in nonret},
             "default_return_window_days": int(default), "non_returnable_categories": nonret,
             "damage_report_days": int(dmg), "auto_refund_limit_inr": int(limit),
@@ -981,12 +983,20 @@ def rules_editor(rules: dict, key: str) -> dict:
 
 def rules_tab() -> None:
     rules = backend.rules(store)
-    edited = rules_editor(rules, f"edit_{store}")
+    st.markdown("SellerPilot read these rules from your refund policy. The support agent follows them exactly.")
+    try:
+        from supportpilot.onboarding import describe_rules
+        from supportpilot.schemas import StoreRules as _R
+        st.markdown("\n".join(f"- {ln}" for ln in describe_rules(_R.model_validate(rules))))
+    except Exception:
+        pass
+    with st.expander("Change the rules", icon=":material/tune:"):
+        edited = rules_editor(rules, f"edit_{store}")
     demo_locked = store == DEMO and backend.mode != "api"
     if demo_locked:
         st.caption("The demo store's rules are shared by every visitor, so they're read-only. Your own store's "
                    "rules can be changed here any time.")
-    if st.button("Save rules", type="primary", icon=":material/save:", disabled=demo_locked):
+    if st.button("Save rules", type="primary", icon=":material/save:", disabled=demo_locked, key="save_rules"):
         backend.update_rules(store, edited)
         st.success("Saved. The support agent uses the new rules from the next message.")
 
@@ -1010,46 +1020,65 @@ def setup() -> None:
                     icon=":material/lock:")
             st.button("Sign up free", type="primary", on_click=go, args=("account",), key="setup_signup")
             return
-        a, b = st.columns(2)
-        name = a.text_input("Store name", placeholder="e.g. Kalamkari Kraft")
-        category = b.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
-                                                     "grocery", "multi-category"])
-        policy = st.text_area("Your return and refund policy (copy it from your website)", height=200,
-                              placeholder="e.g. We accept returns within 7 days of delivery for unused items. "
-                                          "Refunds go to the original payment method within 5-7 days...")
-        source = st.radio("Where do your orders come from?", ["shopify", "csv"], horizontal=True,
-                          format_func=lambda x: "Shopify (live, recommended)" if x == "shopify" else
-                          "Upload a CSV export")
-        up = None if source == "shopify" else st.file_uploader("Your orders (CSV export)", type=["csv"],
-                              help="Required columns: order_id, customer_name, phone, product, amount. Optional: "
-                                   "category, payment_method, status, order_date, delivered_date, city, address, "
-                                   "pincode, return_reason")
-        if st.button("Read my policy", type="primary", icon=":material/auto_awesome:"):
-            with st.spinner("The onboarding agent is reading your policy..."):
-                st.session_state["proposed"] = backend.extract_rules(policy)
-        if "proposed" in st.session_state:
-            proposed, how = st.session_state["proposed"]
-            st.success(f"Here's what I understood ({'AI' if how == 'ai' else 'rules of thumb, demo mode'}). "
-                       "Check and edit before going live.")
-            final = rules_editor(proposed, "new")
-            if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
-                if source == "csv" and up is None:
-                    st.warning("Upload your orders CSV, or choose Shopify.")
-                    st.stop()
-                csv_text = "" if source == "shopify" else up.getvalue().decode("utf-8-sig")
-                try:
-                    sid = backend.create_store(name, category, policy, csv_text, final, user_id=user_id())
-                except LimitError as err:
-                    st.warning(str(err), icon=":material/workspace_premium:")
-                    st.button("See plans", on_click=go, args=("account",), key="limit_plans")
-                except Exception as err:
-                    st.error(f"Couldn't create the store: {err}")
-                else:
-                    st.session_state.pop("proposed", None)
-                    go("setup" if source == "shopify" else "overview", switch_store=sid)
-                    st.toast(f"{name} is live.")
-                    st.rerun()
+        if backend.shopify_ready():
+            connect_box("new")
+            with st.expander("No Shopify? Set up a store from a CSV export instead", icon=":material/upload_file:"):
+                manual_store_form(csv_only=True)
+        else:
+            manual_store_form(csv_only=False)
 
+
+def connect_box(key: str, store_id: str | None = None) -> None:
+    """The whole Shopify setup for a seller: type the address, click, approve. We do the rest."""
+    st.markdown('<div class="ask"><b>Connect your Shopify store</b><p class="meta">One click. SellerPilot creates '
+                'your store, reads your refund policy, imports your orders and switches on COD checks and cart '
+                'recovery. No keys to copy.</p></div>', unsafe_allow_html=True)
+    shop = st.text_input("Your Shopify store address", placeholder="my-shop.myshopify.com", key=f"shop_{key}",
+                         help="Find it in Shopify admin → Settings → Domains. Just the name (my-shop) works too.")
+    if not shop.strip():
+        return
+    try:
+        url = backend.shopify_connect_url(user_id(), shop, store_id)
+    except Exception as err:
+        st.warning(str(err))
+        return
+    st.link_button("Connect with Shopify", url, type="primary", icon=":material/link:")
+    st.caption("Shopify opens in a new tab. Click **Install** there and you'll come back here, connected.")
+
+
+def manual_store_form(csv_only: bool) -> None:
+    a, b = st.columns(2)
+    name = a.text_input("Store name", placeholder="e.g. Kalamkari Kraft")
+    category = b.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
+                                                 "grocery", "multi-category"])
+    policy = st.text_area("Your return and refund policy (copy it from your website)", height=160,
+                          placeholder="e.g. We accept returns within 7 days of delivery for unused items. "
+                                      "Refunds go to the original payment method within 5-7 days...")
+    source = "csv" if csv_only else st.radio(
+        "Where do your orders come from?", ["shopify", "csv"], horizontal=True,
+        format_func=lambda x: "Shopify (live, recommended)" if x == "shopify" else "Upload a CSV export")
+    up = None if source == "shopify" else st.file_uploader(
+        "Your orders (CSV export)", type=["csv"],
+        help="Required columns: order_id, customer_name, phone, product, amount. Optional: category, payment_method, "
+             "status, order_date, delivered_date, city, address, pincode, return_reason")
+    if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
+        if source == "csv" and up is None:
+            st.warning("Upload your orders CSV, or choose Shopify.")
+            st.stop()
+        try:
+            with st.spinner("Reading your policy and setting up your store..."):
+                rules, _ = backend.extract_rules(policy)
+                csv_text = "" if source == "shopify" else up.getvalue().decode("utf-8-sig")
+                sid = backend.create_store(name, category, policy, csv_text, rules, user_id=user_id())
+        except LimitError as err:
+            st.warning(str(err), icon=":material/workspace_premium:")
+            st.button("See plans", on_click=go, args=("account",), key="limit_plans")
+        except Exception as err:
+            st.error(f"Couldn't create the store: {err}")
+        else:
+            go("setup" if source == "shopify" else "overview", switch_store=sid)
+            st.toast(f"{name} is live. You can review its rules any time in Store setup → Rules.")
+            st.rerun()
 
 
 SHOPIFY_STEPS = """
@@ -1093,10 +1122,13 @@ def connect_tab() -> None:
             backend.disconnect(store)
             st.rerun()
         return
-    with st.expander("How to get your Shopify Client ID and secret (5 minutes)", expanded=True,
-                     icon=":material/help:"):
+    if backend.shopify_ready():
+        connect_box("existing", store)
+    adv = st.expander("Advanced: connect with your own Shopify app keys", icon=":material/key:",
+                      expanded=not backend.shopify_ready())
+    with adv:
         st.markdown(SHOPIFY_STEPS)
-    with st.form("shopify"):
+    with adv.form("shopify"):
         shop = st.text_input("Store address", placeholder="my-shop.myshopify.com")
         cid = st.text_input("Client ID")
         secret = st.text_input("Client secret", type="password",
@@ -1438,7 +1470,9 @@ def setup_checklist(conn: dict | None, orders: int) -> bool:
                    f'<div class="t">{esc(t)}</div></div>' for n, (t, d) in enumerate(items, 1))
     section("Finish setting up", "Your dashboard fills in as soon as live orders arrive.")
     st.markdown(f'<div class="checklist">{rows}</div>', unsafe_allow_html=True)
-    if not conn:
+    if not conn and backend.shopify_ready():
+        connect_box("checklist", store)
+    elif not conn:
         st.button("Connect Shopify", type="primary", icon=":material/link:", on_click=go, args=("setup",),
                   key="chk_connect")
     else:
@@ -1451,12 +1485,39 @@ def require_store(title: str) -> bool:
     """Every working page needs a store with data; otherwise show the next step instead of an empty page."""
     if store:
         return True
-    header(title, "Create your store first. It takes two minutes.")
-    st.button("Create my store", type="primary", icon=":material/add_business:", on_click=go, args=("setup",),
-              key=f"need_{title}")
+    header(title, "Connect your store to get started. It takes one click.")
+    if backend.mode != "api" and user_id() and backend.shopify_ready():
+        connect_box(f"need_{title}")
+        st.button("No Shopify? Set up from a CSV", icon=":material/upload_file:", on_click=go, args=("setup",),
+                  key=f"need_{title}")
+    else:
+        st.button("Create my store", type="primary", icon=":material/add_business:", on_click=go, args=("setup",),
+                  key=f"need_{title}")
     return False
 
 # ================================================================ navigation & sidebar
+def shopify_return() -> None:
+    qp = st.query_params
+    if backend.mode == "api" or "code" not in qp or "shop" not in qp:
+        return
+    params = {k: qp.get(k) for k in qp.keys()}
+    st.query_params.clear()
+    try:
+        with st.spinner("Connecting your Shopify store and importing your orders..."):
+            r = backend.finish_shopify(params)
+    except Exception as err:  # noqa: BLE001
+        st.session_state["_flash"] = ("warning", str(err))
+        return
+    st.session_state["user_id"] = r["user_id"]
+    st.session_state["_switch_store"] = r["store_id"]
+    st.session_state["_goto"] = "overview"
+    rep = r.get("sync") or {}
+    st.session_state["_flash"] = ("warning", f"Connected, but the first import failed: {rep['error']}") \
+        if rep.get("error") else ("success", f"**{r['name']}** is connected. Imported {rep.get('fetched', 0)} orders; "
+                                             "COD checks and cart recovery are on. New orders arrive by themselves.")
+
+
+shopify_return()
 if user_id() and current_user() is None:
     st.session_state.pop("user_id", None)
 visitor = backend.mode != "api" and not user_id() and not backend.show_demo
@@ -1525,4 +1586,7 @@ with st.sidebar:
                 f'{"AI: " + esc(health["model"]) if live else "AI in basic mode"}</div>', unsafe_allow_html=True)
     st.caption(f"[Code on GitHub]({GITHUB_URL})")
 
+flash = st.session_state.pop("_flash", None)
+if flash:
+    getattr(st, flash[0])(flash[1], icon=":material/check_circle:" if flash[0] == "success" else ":material/info:")
 current.run()
