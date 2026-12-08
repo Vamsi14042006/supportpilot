@@ -145,3 +145,11 @@ def test_whatsapp_link():
     assert whatsapp_link("+91-98765-43210", "x").startswith("https://wa.me/919876543210")
     assert whatsapp_link("09876543210", "x").startswith("https://wa.me/919876543210")
     assert whatsapp_link("12345", "x") is None and whatsapp_link(None, "x") is None
+
+
+def test_bad_storage_link_does_not_crash(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "PASTE_NEON_LINK_HERE")
+    assert Snapshotter.from_env(tmp_path) is None
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
+    r = reg(tmp_path)                       # unreachable database: app still starts, just without saving
+    assert r.snapshots is None and r.get(DEMO_ID)
