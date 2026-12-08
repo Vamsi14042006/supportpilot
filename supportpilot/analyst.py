@@ -194,4 +194,12 @@ def trends(db, months: int = 6, today=None) -> dict:
         "ROUND(AVG(o.status='rto'), 3) AS rto_rate FROM orders o LEFT JOIN customers c USING(customer_id) "
         "WHERE o.payment_method='COD' AND o.status IN ('rto','delivered') GROUP BY 1 HAVING COUNT(*) >= 5 "
         "ORDER BY rto_rate DESC LIMIT 8")
-    return {"monthly": [r for r in monthly if r["month"] in keep], "cities": cities}
+    kpis = db.query(
+        "SELECT substr(o.order_date,1,7) AS month, SUM(CASE WHEN o.status!='cancelled' THEN o.amount ELSE 0 END) AS "
+        "revenue, ROUND(AVG(CASE WHEN o.payment_method='COD' AND o.status IN ('rto','delivered') THEN "
+        "(o.status='rto')*1.0 END), 3) AS cod_rto_rate, ROUND(AVG(CASE WHEN o.status='delivered' THEN "
+        "(r.order_id IS NOT NULL)*1.0 END), 3) AS return_rate FROM orders o LEFT JOIN (SELECT DISTINCT order_id FROM "
+        "refunds WHERE status IN ('approved','auto_approved')) r USING(order_id) WHERE o.order_date IS NOT NULL "
+        "AND substr(o.order_date,1,7) < ? GROUP BY month ORDER BY month", (current,))
+    return {"monthly": [r for r in monthly if r["month"] in keep], "cities": cities,
+            "kpis": [r for r in kpis if r["month"] in keep]}
