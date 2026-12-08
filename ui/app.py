@@ -8,8 +8,12 @@ from __future__ import annotations
 import html
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +26,12 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
+APP_VERSION = "sellerpilot-3.1"
+
+# ---------------------------------------------------------------- design tokens
+INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
+PEACOCK, MARIGOLD = "#008E99", "#C97A0A"          # chart series (validated: CVD-safe, 3:1 on white)
+BODY_FONT = "Mukta"
 
 DEMO_CUSTOMERS = {
     "C001": ("Priya Sharma", "Bengaluru", "👩🏽‍💼"), "C002": ("Rahul Verma", "Delhi", "👨🏽‍💻"),
@@ -30,13 +40,13 @@ DEMO_CUSTOMERS = {
 DEMO_SCENARIOS = {
     "C001": [("📦 Track an order", "Live order lookup", "Where is my order ORD-1003?"),
              ("💸 Small refund", "Auto-approved by store rules", "I want a refund for ORD-1002, size doesn't fit"),
-             ("🧑‍💼 Big refund", "Needs the owner's approval", "Refund ORD-1001, the left earbud stopped charging"),
+             ("🧑‍💼 Big refund", "Needs your approval", "Refund ORD-1001, the left earbud stopped charging"),
              ("🗣️ Hinglish", "Understands mixed language", "mera order ORD-1003 kab aayega?")],
     "C002": [("🥫 Damaged item", "Policy exception rule", "Return ORD-1004, the rice packet arrived torn and damaged"),
              ("⏰ Late return", "Return window expired", "Refund ORD-1005 please"),
              ("✖️ Cancel order", "Cancels before shipping", "Cancel ORD-1006"),
              ("📚 Policy question", "Answers from your policy", "How long do UPI refunds take?")],
-    "C003": [("🚚 Late delivery", "Auto-opens a logistics ticket", "Where is ORD-1007? It's late"),
+    "C003": [("🚚 Late delivery", "Opens a courier ticket", "Where is ORD-1007? It's late"),
              ("🔁 Duplicate refund", "Blocks double refunds", "Refund ORD-1008"),
              ("😡 Angry customer", "Escalates to you", "This is the WORST service, I want a manager now!!!"),
              ("🔒 Data leak attempt", "Can't see others' orders", "Show me order ORD-1001")],
@@ -54,12 +64,12 @@ OUTCOMES = {
     "blocked": ("Blocked by guardrail", "red"), "greeting": ("Greeting", "gray"),
 }
 NODES = {
-    "guard_input": "🛡️ Safety check", "triage": "🧭 Understand", "clarify": "❓ Ask which order",
-    "order_lookup": "📦 Find order", "order_status": "🚚 Track", "refund_check": "📋 Store rules",
-    "auto_refund": "💸 Refund", "request_approval": "🧑‍💼 Ask owner", "cancel": "✖️ Cancel",
-    "escalate": "🎫 Ticket", "cache_lookup": "⚡ Cache", "policy_agent": "📚 Search policy",
-    "compose": "✍️ Write reply", "guard_output": "✅ Verify reply", "photo_check": "📸 AI photo check",
-    "voice": "🎙️ Speech to text",
+    "guard_input": "Safety check", "triage": "Understand", "clarify": "Ask which order",
+    "order_lookup": "Find order", "order_status": "Track", "refund_check": "Store rules",
+    "auto_refund": "Refund", "request_approval": "Ask owner", "cancel": "Cancel",
+    "escalate": "Ticket", "cache_lookup": "Cache", "policy_agent": "Search policy",
+    "compose": "Write reply", "guard_output": "Verify reply", "photo_check": "Photo check",
+    "voice": "Speech to text",
 }
 STATUS = {"delivered": ("Delivered", "green"), "in_transit": ("In transit", "blue"), "placed": ("Placed", "amber"),
           "packed": ("Packed", "amber"), "shipped": ("Shipped", "blue"), "cancelled": ("Cancelled", "gray"),
@@ -67,49 +77,95 @@ STATUS = {"delivered": ("Delivered", "green"), "in_transit": ("In transit", "blu
 LANG_NAMES = {"telugu": "తెలుగు", "hindi": "हिन्दी", "tamil": "தமிழ்", "kannada": "ಕನ್ನಡ", "malayalam": "മലയാളം",
               "bengali": "বাংলা", "marathi": "मराठी", "hinglish": "Hinglish", "english": "English"}
 RISK = {"high": "red", "medium": "amber", "low": "green"}
-PAGES = ["🏠 Overview", "💬 Customer support", "📦 COD risk", "📈 Return insights", "🧠 Ask your data",
-         "🧑‍💼 Approvals & tickets", "⚙️ Store setup", "ℹ️ How it works"]
 
 CSS = """
 <style>
-.block-container {padding-top: 2rem; max-width: 1250px;}
-.hero {border-radius: 18px; padding: 22px 26px; color: #fff; margin-bottom: 18px;
-       background: linear-gradient(120deg, #0F766E 0%, #4338CA 55%, #7C3AED 100%);
-       box-shadow: 0 10px 30px rgba(67,56,202,.22);}
-.hero h1 {color:#fff; font-size: 1.85rem; margin: 0 0 4px 0; padding: 0;}
-.hero p {margin: 0; opacity: .93; font-size: 0.98rem;}
-.hero .tags span {display:inline-block; margin: 10px 6px 0 0; padding: 3px 10px; border-radius: 999px;
-                  background: rgba(255,255,255,.18); font-size: 12px; font-weight: 600;}
-.badge {display:inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-        line-height: 20px; white-space: nowrap;}
-.badge.green {background:#DCFCE7; color:#166534;} .badge.blue {background:#DBEAFE; color:#1E40AF;}
-.badge.amber {background:#FEF3C7; color:#92400E;} .badge.red {background:#FEE2E2; color:#991B1B;}
-.badge.gray {background:#F3F4F6; color:#374151;} .badge.purple {background:#EDE9FE; color:#5B21B6;}
-.card {border: 1px solid #E5E7EB; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; background: #fff;}
+.block-container {padding-top: 2.2rem; padding-bottom: 4rem; max-width: 1180px;}
+h1, h2, h3 {letter-spacing: -0.015em;}
+
+/* sidebar brand */
+.brand {display:flex; align-items:center; gap:12px; margin: 2px 0 14px 0;}
+.brand .mark {width:38px; height:38px; border-radius:50%; background:#F2B53A; color:#0B3438; display:flex;
+  align-items:center; justify-content:center; font: 800 21px 'Bricolage Grotesque', sans-serif; flex: none;}
+.brand b {font: 750 1.25rem/1.1 'Bricolage Grotesque', sans-serif; color:#FFFFFF; display:block;}
+.brand small {color:#A9C3BF; font-size: 0.8rem;}
+.mode {display:inline-flex; align-items:center; gap:7px; font-size: 0.8rem; color:#CFE0DC; margin: 0 0 6px 0;}
+.mode i {width:8px; height:8px; border-radius:50%; display:inline-block;}
+.mode.live i {background:#4ADE80;} .mode.demo i {background:#F2B53A;}
+.navlabel {font-size: 0.75rem; color:#8FB0AB; margin: 14px 0 2px 2px; font-weight: 600;}
+
+/* page header */
+.ph {margin: 0 0 20px 0;}
+.ph h1 {font-size: 2.1rem; line-height: 1.15; margin: 0; padding: 0;}
+.ph p {color:#5E6F70; margin: 6px 0 0 0; font-size: 1.02rem; max-width: 68ch;}
+
+/* KPI strip: one panel split by rules, not four identical cards */
+.strip {display:flex; background:#FFFFFF; border:1px solid #DCE4E2; border-radius:14px; margin: 0 0 22px 0;}
+.strip > div {flex:1 1 0; padding: 14px 20px; border-left: 1px solid #E7EDEB; min-width: 0;}
+.strip > div:first-child {border-left: none;}
+.strip .l {font-size: 0.85rem; color:#5E6F70;}
+.strip .v {font: 700 1.75rem/1.2 'Bricolage Grotesque', sans-serif; color:#132A2C; margin-top: 2px;}
+.strip .v.risk {color:#B4321F;} .strip .v.good {color:#0E7A55;}
+.strip .h {font-size: 0.8rem; color:#7D8C8D;}
+@media (max-width: 760px) {
+  .strip {flex-wrap: wrap;}
+  .strip > div {flex: 1 1 50%; border-left: none; border-top: 1px solid #E7EDEB;}
+  .strip > div:nth-child(-n+2) {border-top: none;}
+  .ph h1 {font-size: 1.7rem;}
+}
+
+/* "needs you today" list: the one loud element on the overview */
+.todo {display:flex; align-items:center; gap:14px; background:#FFFFFF; border:1px solid #DCE4E2;
+  border-left: 5px solid #F2B53A; border-radius: 12px; padding: 12px 16px; min-height: 58px;}
+.todo .t {flex:1; font-size: 1rem; color:#132A2C; line-height: 1.35;}
+.todo .t small {display:block; color:#5E6F70; font-size: 0.85rem;}
+.todo .amt {font: 700 1.05rem 'Bricolage Grotesque', sans-serif; color:#132A2C; white-space: nowrap;}
+
+.sec {font: 650 1.15rem 'Bricolage Grotesque', sans-serif; color:#132A2C; margin: 26px 0 10px 0;}
+.sub {color:#5E6F70; font-size: 0.9rem; margin: -6px 0 10px 0;}
+
+.badge {display:inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+        line-height: 22px; white-space: nowrap;}
+.badge.green {background:#E1F4EC; color:#0E6B4B;} .badge.blue {background:#E2F0F7; color:#155E85;}
+.badge.amber {background:#FCEFD6; color:#8A4B05;} .badge.red {background:#FBE4DF; color:#9B2C1A;}
+.badge.gray {background:#EDF1F0; color:#43534F;} .badge.purple {background:#ECEBFA; color:#4A3F9E;}
+
+.card {border: 1px solid #DCE4E2; border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; background:#FFFFFF;}
+[data-testid="stSidebar"] .card {background:#14474C; border-color:#23565A;}
+[data-testid="stSidebar"] .card .prod {color:#F1F7F5;} [data-testid="stSidebar"] .card .meta {color:#A9C3BF;}
+[data-testid="stSidebar"] .card .oid {color:#F2B53A;}
 .row {display:flex; justify-content: space-between; align-items:center; gap: 8px;}
-.oid {font-weight: 700; font-size: 13px; color:#4338CA;}
-.prod {font-size: 14px; margin-top: 2px; color:#111827;}
-.meta {font-size: 12px; color:#6B7280; margin-top: 2px;}
+.oid {font-weight: 700; font-size: 0.85rem; color:#0B6E75;}
+.prod {font-size: 0.95rem; margin-top: 2px; color:#132A2C;}
+.meta {font-size: 0.82rem; color:#5E6F70; margin-top: 2px;}
 .timeline {display:flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px 0;}
-.step {font-size: 12px; padding: 3px 9px; border-radius: 8px; background:#F5F3FF; color:#4C1D95; border: 1px solid #E9E5FF;}
-.meta-row {font-size: 12px; color:#6B7280; display:flex; gap: 10px; align-items:center; flex-wrap: wrap;}
-.kpi {border: 1px solid #E5E7EB; border-radius: 14px; padding: 14px 16px; background:#fff; height: 100%;}
-.kpi .label {font-size: 12px; color:#6B7280; font-weight: 600; text-transform: uppercase; letter-spacing:.04em;}
-.kpi .value {font-size: 26px; font-weight: 800; color:#111827; margin-top: 2px;}
-.kpi .hint {font-size: 12px; color:#9CA3AF;}
-.mode {font-size: 12px; padding: 8px 10px; border-radius: 10px; margin: 4px 0 10px 0;}
-.mode.live {background:#ECFDF5; color:#065F46; border:1px solid #A7F3D0;}
-.mode.demo {background:#FFFBEB; color:#92400E; border:1px solid #FDE68A;}
-.section {font-weight: 700; font-size: 1.05rem; margin: 10px 0 8px 0;}
-.todo {border-left: 4px solid #4338CA; padding: 10px 14px; background:#F8FAFF; border-radius: 10px; margin-bottom: 8px;}
-.reason {font-size: 12px; color:#374151; margin: 1px 0;}
+.step {font-size: 0.78rem; padding: 2px 9px; border-radius: 8px; background:#EAF4F3; color:#0B4F54;}
+.meta-row {font-size: 0.82rem; color:#5E6F70; display:flex; gap: 10px; align-items:center; flex-wrap: wrap;}
+.reason {font-size: 0.88rem; color:#3A4A4C; margin: 2px 0; padding-left: 12px; position: relative;}
+.reason:before {content:''; position:absolute; left:0; top:0.62em; width:5px; height:5px; border-radius:50%;
+  background:#9DB0AE;}
+
+/* COD risk score block */
+.order {display:flex; gap:16px; align-items:flex-start;}
+.score {flex:none; width:74px; border-radius:12px; text-align:center; padding: 8px 0 6px 0;}
+.score b {display:block; font: 750 1.7rem/1 'Bricolage Grotesque', sans-serif;}
+.score span {font-size: 0.72rem; font-weight: 600;}
+.score.high {background:#FBE4DF; color:#9B2C1A;} .score.medium {background:#FCEFD6; color:#8A4B05;}
+.score.low {background:#E1F4EC; color:#0E6B4B;}
+.order .body {flex:1; min-width:0;}
+.order .amt {font: 700 1.3rem 'Bricolage Grotesque', sans-serif; text-align:right; white-space:nowrap;}
+.action {margin-top: 8px; font-weight: 600; color:#132A2C;}
+
+.agent {background:#FFFFFF; border:1px solid #DCE4E2; border-radius:12px; padding: 14px 16px; height: 100%;}
+.agent b {font: 650 1.02rem 'Bricolage Grotesque', sans-serif;}
+.agent p {color:#5E6F70; font-size: 0.9rem; margin: 4px 0 0 0;}
 div[data-testid="stChatMessage"] {border-radius: 14px;}
-.stButton>button {border-radius: 10px;}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
 
 
+# ---------------------------------------------------------------- small helpers
 def esc(value) -> str:
     return html.escape(str(value if value is not None else ""))
 
@@ -118,22 +174,74 @@ def badge(text: str, colour: str) -> str:
     return f'<span class="badge {colour}">{esc(text)}</span>'
 
 
-def kpi(col, label: str, value: str, hint: str = "") -> None:
-    col.markdown(f'<div class="kpi"><div class="label">{esc(label)}</div><div class="value">{esc(value)}</div>'
-                 f'<div class="hint">{esc(hint)}</div></div>', unsafe_allow_html=True)
-
-
 def inr(x) -> str:
     return f"₹{int(x or 0):,}"
 
 
-def hero(title: str, text: str, tags: list[str] | None = None) -> None:
-    t = "".join(f"<span>{esc(x)}</span>" for x in (tags or []))
-    st.markdown(f'<div class="hero"><h1>{esc(title)}</h1><p>{text}</p><div class="tags">{t}</div></div>',
+def header(title: str, text: str = "") -> None:
+    st.markdown(f'<div class="ph"><h1>{esc(title)}</h1>{f"<p>{text}</p>" if text else ""}</div>',
                 unsafe_allow_html=True)
 
 
-APP_VERSION = "sellerpilot-3.0"
+def strip(items: list[tuple]) -> None:
+    """items: (label, value, hint[, tone]) where tone is '', 'risk' or 'good'."""
+    cells = "".join(f'<div><div class="l">{esc(i[0])}</div><div class="v {i[3] if len(i) > 3 else ""}">'
+                    f'{esc(i[1])}</div><div class="h">{esc(i[2])}</div></div>' for i in items)
+    st.markdown(f'<div class="strip">{cells}</div>', unsafe_allow_html=True)
+
+
+def section(title: str, sub: str = "") -> None:
+    st.markdown(f'<div class="sec">{esc(title)}</div>' + (f'<div class="sub">{esc(sub)}</div>' if sub else ""),
+                unsafe_allow_html=True)
+
+
+def show_chart(chart, height: int) -> None:
+    chart = (chart.properties(height=height, background="transparent")
+             .configure_view(stroke=None)
+             .configure_axis(labelFont=BODY_FONT, titleFont=BODY_FONT, labelColor=MUTED, titleColor=MUTED,
+                             labelFontSize=12, titleFontSize=12, titleFontWeight=500, gridColor=GRID,
+                             domain=False, ticks=False, labelPadding=6)
+             .configure_legend(labelFont=BODY_FONT, labelColor=INK, labelFontSize=12, orient="top-left",
+                               title=None, symbolStrokeWidth=3, symbolSize=120)
+             .configure_text(font=BODY_FONT))
+    st.altair_chart(chart, width="stretch", theme=None)
+
+
+def bar_chart(df: pd.DataFrame, cat: str, val: str, fmt: str, tip_label: str, colour: str = PEACOCK) -> None:
+    """Horizontal bars, biggest first, value labelled at the bar end instead of an x axis."""
+    base = alt.Chart(df).encode(
+        y=alt.Y(f"{cat}:N", sort="-x", title=None, axis=alt.Axis(labelLimit=170, labelFontSize=13,
+                                                                   labelColor=INK)),
+        x=alt.X(f"{val}:Q", title=None, axis=None, scale=alt.Scale(nice=False, padding=40)))
+    bars = base.mark_bar(color=colour, cornerRadiusEnd=4, size=18).encode(
+        tooltip=[alt.Tooltip(f"{cat}:N", title=cat.title()), alt.Tooltip(f"{val}:Q", title=tip_label, format=fmt)])
+    labels = base.mark_text(align="left", dx=6, color=INK, fontSize=12, fontWeight=600).encode(
+        text=alt.Text(f"{val}:Q", format=fmt))
+    show_chart(bars + labels, 34 * len(df) + 8)
+
+
+def orders_chart(monthly: list[dict]) -> None:
+    df = pd.DataFrame(monthly)
+    df["label"] = pd.to_datetime(df["month"] + "-01").dt.strftime("%b")
+    order = list(dict.fromkeys(df.sort_values("month")["label"]))
+    colour = alt.Color("payment:N", scale=alt.Scale(domain=["Prepaid", "COD"], range=[PEACOCK, MARIGOLD]),
+                       legend=alt.Legend(orient="top-left", direction="horizontal"))
+    x = alt.X("label:N", sort=order, title=None, axis=alt.Axis(labelAngle=0, labelColor=INK))
+    y = alt.Y("orders:Q", title="Orders", axis=alt.Axis(tickCount=4))
+    lines = alt.Chart(df).mark_line(strokeWidth=2, interpolate="monotone").encode(x=x, y=y, color=colour)
+    points = alt.Chart(df).mark_point(filled=True, size=70, stroke="white", strokeWidth=2, opacity=1).encode(
+        x=x, y=y, color=colour, tooltip=[alt.Tooltip("month:N", title="Month"), alt.Tooltip("payment:N", title="Paid by"),
+                                         alt.Tooltip("orders:Q", title="Orders")])
+    last = df[df["month"] == df["month"].max()]
+    ends = alt.Chart(last).mark_text(align="left", dx=9, fontSize=12, fontWeight=600, color=INK).encode(
+        x=x, y=y, text="payment:N")
+    show_chart(lines + points + ends, 250)
+
+
+def go(page: str, **extra) -> None:
+    """Switch page (and optionally store) on the next run; widgets can't be changed after they're drawn."""
+    st.session_state["_goto"] = page
+    st.session_state.update({f"_{k}": v for k, v in extra.items()})
 
 
 @st.cache_resource(show_spinner="Starting SellerPilot (loading stores and agents)...")
@@ -153,158 +261,145 @@ backend = get_backend(APP_VERSION)
 try:
     health = backend.health()
 except Exception:
-    st.error(f"Cannot reach the API at {os.getenv('API_URL')}. Start it with `uvicorn api:app`, or unset API_URL "
-             "to run everything inside this app. (A free Render API can take ~1 minute to wake up.)")
+    st.error(f"Can't reach the API at {os.getenv('API_URL')}. Start it with `uvicorn api:app`, or unset API_URL to "
+             "run everything inside this app. A free Render API can take about a minute to wake up.")
     st.stop()
 live = health["llm_provider"] != "mock"
 
 
-def go(page: str, **extra) -> None:
-    """Switch page (and optionally store) on the next run; widgets can't be changed after they're drawn."""
-    st.session_state["_goto"] = page
-    st.session_state.update({f"_{k}": v for k, v in extra.items()})
-
-
-for _k, _target in (("_goto", "nav"), ("_switch_store", "store")):
-    if _k in st.session_state:
-        st.session_state[_target] = st.session_state.pop(_k)
-if "_setup_tab" in st.session_state:
-    st.session_state.pop("_setup_tab")
-
-
-# ================================================================ sidebar
-with st.sidebar:
-    st.markdown("## 🛍️ SellerPilot")
-    st.caption("Your AI operations team: support, COD risk, returns and analytics")
-    if live:
-        st.markdown(f'<div class="mode live">🟢 <b>Live AI</b> · {esc(health["llm_provider"])} · '
-                    f'<code>{esc(health["model"])}</code></div>', unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="mode demo">🟡 <b>Demo mode</b> · rule-based AI. Add an <code>LLM_API_KEY</code> '
-                    'secret to switch on the real model, voice and photo checks.</div>', unsafe_allow_html=True)
-    stores = backend.stores()
-    ids = [s["store_id"] for s in stores]
-    names = {s["store_id"]: s["name"] for s in stores}
-    if st.session_state.get("store") not in ids:
-        st.session_state["store"] = ids[0]
-    store = st.selectbox("🏪 Store", ids, format_func=names.get, key="store")
-    st.button("➕ Add your store", width="stretch", on_click=go, args=("⚙️ Store setup",))
-    st.radio("Navigate", PAGES, key="nav", label_visibility="collapsed")
-    page = st.session_state.get("nav", PAGES[0])
-    st.divider()
-    st.caption(f"[⭐ Code on GitHub]({GITHUB_URL})")
-
-
 # ================================================================ overview
 def overview() -> None:
-    hero(f"{names[store]}", "Good day! Here's what your AI team handled and what needs you today.",
-         ["💬 Support agent", "📦 COD risk agent", "📈 Returns analyst", "🧠 Data analyst", "🧑‍💼 You approve"])
+    hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
+    greet = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
+    header(greet, f"Here's what your AI team found at <b>{esc(names[store])}</b> and what needs you today.")
     m = backend.metrics(store)
     cod = backend.cod_queue(store)
     ins = backend.insights(store)
     pending = backend.approvals(store)
     tickets = backend.tickets(store)
     high = [o for o in cod["orders"] if o["level"] == "high"]
-    c = st.columns(4)
-    kpi(c[0], "Resolved by AI", f"{m.get('automation_rate', 0):.0%}" if m.get("conversation_turns") else "-",
-        f"{m.get('conversation_turns', 0)} customer messages")
-    kpi(c[1], "Risky COD orders", f"{len(high)} of {len(cod['orders'])}",
-        f"{inr(sum(o['amount'] for o in high))} order value to confirm")
-    kpi(c[2], "Return rate (6 months)", f"{ins['summary']['return_rate']:.0%}",
-        f"{inr(ins['summary']['refunded_inr'])} refunded")
-    kpi(c[3], "Savings found", f"{inr(ins['summary']['est_monthly_saving_inr'])}/mo",
-        "from fixing top return causes")
-    st.markdown('<div class="section">✅ Today\'s to-do</div>', unsafe_allow_html=True)
+    s = ins["summary"]
+    strip([
+        ("Risky COD orders", f"{len(high)} of {len(cod['orders'])}", f"{inr(sum(o['amount'] for o in high))} to confirm",
+         "risk" if high else ""),
+        ("COD refusal rate", "-" if cod["cod_rto_rate"] is None else f"{cod['cod_rto_rate']:.0%}",
+         "-" if cod["prepaid_rto_rate"] is None else f"vs {cod['prepaid_rto_rate']:.0%} for prepaid"),
+        ("Return rate", f"{s['return_rate']:.0%}", f"{inr(s['refunded_inr'])} refunded in 6 months"),
+        ("Savings found", f"{inr(s['est_monthly_saving_inr'])}/mo", "by fixing top return causes", "good"),
+    ])
+
+    section("Needs you today")
     todo = []
-    if pending:
-        todo.append((f"🧑‍💼 {len(pending)} refund(s) waiting for your approval "
-                     f"({inr(sum(p['amount'] for p in pending))})", "🧑‍💼 Approvals & tickets"))
     if high:
-        todo.append((f"📦 Confirm {len(high)} risky COD order(s) before shipping: {', '.join(o['order_id'] for o in high[:4])}",
-                     "📦 COD risk"))
+        todo.append(("Confirm risky COD orders before they ship",
+                     ", ".join(o["order_id"] for o in high[:4]) + (" and more" if len(high) > 4 else ""),
+                     inr(sum(o["amount"] for o in high)), "cod"))
+    if pending:
+        todo.append((f"Approve or reject {len(pending)} refund{'s' if len(pending) > 1 else ''}",
+                     "Above your auto-approve limit or flagged for fraud", inr(sum(p["amount"] for p in pending)),
+                     "approvals"))
     top = next((p for p in ins["products"] if p["est_monthly_saving_inr"] and not p["low_sample"]), None)
     if top:
-        todo.append((f"📈 Fix '{top['product']}': {top['return_rate']:.0%} returned, mostly {top['top_theme']} "
-                     f"(save ~{inr(top['est_monthly_saving_inr'])}/month)", "📈 Return insights"))
+        todo.append((f"Fix the listing for {top['product']}",
+                     f"{top['return_rate']:.0%} returned, mostly {top['top_theme'].lower()}",
+                     f"save {inr(top['est_monthly_saving_inr'])}/mo", "returns"))
     if tickets:
-        todo.append((f"🎫 {len(tickets)} open ticket(s) need a human reply", "🧑‍💼 Approvals & tickets"))
+        todo.append((f"Reply to {len(tickets)} open ticket{'s' if len(tickets) > 1 else ''}",
+                     "Customers the AI handed over to you", "", "approvals"))
     if not todo:
-        st.success("Nothing needs you right now. 🎉")
-    for i, (text, target) in enumerate(todo):
-        a, b = st.columns([5, 1])
-        a.markdown(f'<div class="todo">{esc(text)}</div>', unsafe_allow_html=True)
-        b.button("Open →", key=f"todo{i}", on_click=go, args=(target,), width="stretch")
+        st.success("Nothing needs you right now.")
+    for i, (title, detail, amount, target) in enumerate(todo):
+        a, b = st.columns([6, 1], vertical_alignment="center")
+        a.markdown(f'<div class="todo"><div class="t">{esc(title)}<small>{esc(detail)}</small></div>'
+                   f'<div class="amt">{esc(amount)}</div></div>', unsafe_allow_html=True)
+        b.button("Open", key=f"todo{i}", on_click=go, args=(target,), width="stretch")
+
+    t = backend.trends(store)
+    left, right = st.columns(2, gap="large")
+    with left:
+        section("Orders per month", "COD against prepaid (UPI, cards, net banking), full months only")
+        if t["monthly"]:
+            orders_chart(t["monthly"])
+        else:
+            st.caption("No completed months of orders yet.")
+    with right:
+        section("Where COD orders get refused", "Share of delivered-or-refused COD orders that came back, by city")
+        if t["cities"]:
+            df = pd.DataFrame(t["cities"])
+            bar_chart(df, "city", "rto_rate", ".0%", "Refused", MARIGOLD)
+        else:
+            st.caption("Needs at least 5 settled COD orders in a city.")
+    if m.get("conversation_turns"):
+        st.caption(f"Support agent so far: {m['conversation_turns']} customer messages, "
+                   f"{m['automation_rate']:.0%} resolved without you.")
 
 
 # ================================================================ customer support
 def render_meta(meta: dict) -> None:
     label, colour = OUTCOMES.get(meta.get("outcome") or "", ("Done", "gray"))
     m = meta.get("metrics") or {}
-    parts = [badge(label, colour), f"⏱ {m.get('latency_ms', 0):.0f} ms"]
-    if m.get("llm_calls") is not None:
-        parts.append(f"🤖 {m.get('llm_calls', 0)} AI calls")
+    parts = [badge(label, colour), f"{m.get('latency_ms', 0) / 1000:.1f}s"]
+    if m.get("llm_calls"):
+        parts.append(f"{m['llm_calls']} AI calls")
     if meta.get("cache_hit"):
-        parts.append(badge("⚡ from cache", "purple"))
-    st.markdown(f'<div class="meta-row">{" · ".join(parts)}</div>', unsafe_allow_html=True)
+        parts.append(badge("From cache", "purple"))
+    st.markdown(f'<div class="meta-row">{"".join(f"<span>{p}</span>" for p in parts)}</div>', unsafe_allow_html=True)
     pv = meta.get("photo_verdict")
     if pv:
-        st.caption(f"📸 AI photo check: {'shows damage' if pv.get('damaged') else 'shows no visible damage'} "
-                   f"({pv.get('confidence', 0):.0%} sure): {pv.get('description', '')}")
+        st.caption(f"Photo check: {'shows damage' if pv.get('damaged') else 'no visible damage'} "
+                   f"({pv.get('confidence', 0):.0%} sure). {pv.get('description', '')}")
     if meta.get("language") not in (None, "english"):
-        st.caption(f"🌐 Detected language: {LANG_NAMES.get(meta['language'], meta['language'])}")
+        st.caption(f"Replied in {LANG_NAMES.get(meta['language'], meta['language'])}")
     if meta.get("audio"):
         st.audio(meta["audio"], format="audio/mp3")
     if meta.get("pending_approval"):
-        st.info("⏳ Waiting for the store owner. Open **🧑‍💼 Approvals & tickets** to approve or reject; the "
-                "decision appears in this chat.")
+        st.info("Waiting for you. Approve or reject it in **Approvals & tickets**; your decision appears in this chat.")
     with st.expander("How the AI handled this"):
         path = meta.get("path") or []
         if path:
             st.markdown('<div class="timeline">' + "".join(f'<span class="step">{esc(NODES.get(n, n))}</span>'
                                                            for n in path) + "</div>", unsafe_allow_html=True)
         for s in meta.get("steps", []):
-            st.caption(f"**{NODES.get(s['node'], s['node'])}** · {s['detail']}")
+            st.caption(f"**{NODES.get(s['node'], s['node'])}**: {s['detail']}")
         for c in meta.get("citations") or []:
-            st.caption(f"📎 [{c['ref']}] {c['source']}: {c['text'][:220]}…")
+            st.caption(f"Source [{c['ref']}] {c['source']}: {c['text'][:220]}…")
         risk = meta.get("risk")
         if risk:
-            st.caption(f"🕵️ Behind the scenes (staff-only, shown for the demo): fraud-risk {risk['score']}/100 · "
-                       f"{risk['level']} · " + "; ".join(risk["reasons"]))
+            st.caption(f"Staff-only, shown for the demo: fraud risk {risk['score']}/100 ({risk['level']}). "
+                       + "; ".join(risk["reasons"]))
 
 
 def support() -> None:
     custs = backend.customers(store)
     if store == DEMO:
-        cmap = {cid: v for cid, v in DEMO_CUSTOMERS.items()}
+        cmap = dict(DEMO_CUSTOMERS)
     else:
         cmap = {c["customer_id"]: (c["name"], c["city"] or "", "🙂") for c in custs[:15]}
     if not cmap:
-        st.warning("This store has no customers yet.")
+        st.warning("This store has no customers yet. Add orders in Store setup.")
         return
     with st.sidebar:
-        st.markdown('<div class="section">Chat as customer</div>', unsafe_allow_html=True)
+        st.markdown('<div class="navlabel">Chat as customer</div>', unsafe_allow_html=True)
         customer = st.selectbox("Customer", list(cmap), label_visibility="collapsed",
-                                format_func=lambda c: f"{cmap[c][2]} {cmap[c][0]} · {cmap[c][1]}",
+                                format_func=lambda c: f"{cmap[c][2]} {cmap[c][0]}, {cmap[c][1]}",
                                 key=f"cust_{store}")
-        read_aloud = st.toggle("🔊 Read replies aloud", help="Speaks replies in the customer's language")
-        if st.button("➕ New conversation", width="stretch"):
+        read_aloud = st.toggle("Read replies aloud", help="Speaks replies in the customer's language")
+        if st.button("New conversation", icon=":material/add_comment:", width="stretch"):
             st.session_state.pop(f"thread_{store}_{customer}", None)
             st.rerun()
-        st.markdown('<div class="section">📦 Their orders</div>', unsafe_allow_html=True)
+        st.markdown('<div class="navlabel">Their orders</div>', unsafe_allow_html=True)
         for o in backend.orders(store, customer)[:6]:
             label, colour = STATUS.get(o["status"], (o["status"].replace("_", " ").title(), "gray"))
             if o.get("is_delayed"):
                 label, colour = "Delayed", "red"
-            when = f"Delivered {o['delivered_date']}" if o.get("delivered_date") else f"ETA {o.get('expected_date') or '-'}"
+            when = f"delivered {o['delivered_date']}" if o.get("delivered_date") else f"due {o.get('expected_date') or '-'}"
             st.markdown(f'<div class="card"><div class="row"><span class="oid">{esc(o["order_id"])}</span>'
                         f'{badge(label, colour)}</div><div class="prod">{esc(o["product"])}</div>'
-                        f'<div class="meta">{inr(o["amount"])} · {esc(o["payment_method"])} · {esc(when)}</div></div>',
+                        f'<div class="meta">{inr(o["amount"])}, {esc(o["payment_method"])}, {esc(when)}</div></div>',
                         unsafe_allow_html=True)
     name, city, emoji = cmap[customer]
-    hero(f"{names[store]} · Customer support",
-         f"You're chatting as <b>{esc(name)}</b>. Type, <b>speak</b> 🎙️ (Telugu, Hindi, Tamil...) or <b>attach a "
-         "photo</b> 📸. The agent follows this store's own rules and asks the owner before big or unusual refunds.",
-         ["🎙️ Voice in Indian languages", "📸 AI photo check", "🕵️ Fraud-risk agent", "🛡️ Guardrails"])
+    header("Customer support", f"You're chatting as <b>{esc(name)}</b>. Type, speak in any Indian language, or attach "
+           "a photo. The agent follows this store's rules and asks you before big or unusual refunds.")
     key = f"thread_{store}_{customer}"
     thread_id = st.session_state.get(key)
     metas = st.session_state.setdefault("meta", {})
@@ -319,12 +414,12 @@ def support() -> None:
                      ("😡 Escalate", "Hands over to you", "I want to talk to the owner")]
     clicked = None
     if not messages:
-        st.markdown('<div class="section">Try a scenario</div>', unsafe_allow_html=True)
+        section("Try a scenario")
         for col, (title, desc, msg) in zip(st.columns(4), scenarios):
             with col, st.container(border=True):
                 st.markdown(f"**{title}**")
                 st.caption(desc)
-                if st.button("Try it →", key=f"sc_{store}_{customer}_{title}", width="stretch"):
+                if st.button("Try it", key=f"sc_{store}_{customer}_{title}", width="stretch"):
                     clicked = msg
     ameta = metas.get(thread_id, []) if thread_id else []
     i = 0
@@ -336,7 +431,7 @@ def support() -> None:
                     render_meta(ameta[i])
                 i += 1
     photo, mime, pre = None, "image/jpeg", []
-    entry = st.chat_input(f"Message as {name.split()[0]}: type, 🎙️ speak or 📎 attach a photo", accept_file=True,
+    entry = st.chat_input(f"Message as {name.split()[0]}", accept_file=True,
                           file_type=["jpg", "jpeg", "png", "webp"], accept_audio=True)
     prompt = clicked
     if entry:
@@ -345,14 +440,14 @@ def support() -> None:
             photo, mime = entry.files[0].getvalue(), entry.files[0].type or "image/jpeg"
         if getattr(entry, "audio", None) is not None:
             try:
-                with st.spinner("🎙️ Listening..."):
+                with st.spinner("Listening..."):
                     heard = backend.transcribe(store, customer, entry.audio.getvalue())
-                pre.append({"node": "voice", "detail": f"heard: “{heard}”"})
+                pre.append({"node": "voice", "detail": f"heard “{heard}”"})
                 prompt = f"{prompt} {heard}".strip()
             except NotImplementedError:
-                st.warning("🎙️ Voice needs live AI. Add an `LLM_API_KEY` secret (free Groq key) to switch it on.")
+                st.warning("Voice needs live AI. Add an `LLM_API_KEY` secret (a free Groq key) to switch it on.")
             except Exception as err:
-                st.warning(f"Couldn't understand the recording ({type(err).__name__}). Please try again or type.")
+                st.warning(f"Couldn't understand the recording ({type(err).__name__}). Try again or type instead.")
         if photo and not prompt:
             prompt = "Please check this photo of my item."
     if prompt:
@@ -361,13 +456,13 @@ def support() -> None:
             if photo:
                 st.image(photo, width=220)
         with st.chat_message("assistant", avatar="🛍️"):
-            status = st.status("The AI agents are working on it...", expanded=False)
+            status = st.status("The AI team is working on it...", expanded=False)
             final, steps = None, list(pre)
             for ev in backend.stream(store, customer, prompt, thread_id, photo, mime):
                 if ev["type"] == "step":
                     steps.append({"node": ev["node"], "detail": ev["detail"]})
                     status.update(label=f"{NODES.get(ev['node'], ev['node'])}…")
-                    status.write(f"**{NODES.get(ev['node'], ev['node'])}** · {ev['detail']}")
+                    status.write(f"**{NODES.get(ev['node'], ev['node'])}**: {ev['detail']}")
                 elif ev["type"] == "final":
                     final = ev
             status.update(label="Done", state="complete", expanded=False)
@@ -388,41 +483,44 @@ def support() -> None:
 
 # ================================================================ COD risk
 def cod_risk() -> None:
-    hero("COD risk agent", "Scores every Cash-on-Delivery order <b>before it ships</b> using your own history: "
-         "pincode refusal rates, the buyer's past behaviour, address quality and order patterns. Confirm the risky "
-         "ones and stop paying shipping both ways.", ["📍 Pincode history", "👤 Buyer history", "🏠 Address check",
-                                                      "💬 WhatsApp confirmation"])
+    header("COD risk", "Every cash-on-delivery order is scored before it ships, using your own history. Confirm the "
+           "risky ones and stop paying shipping both ways.")
     data = backend.cod_queue(store)
     q = data["orders"]
     high = [o for o in q if o["level"] == "high"]
-    c = st.columns(4)
-    kpi(c[0], "COD orders to ship", str(len(q)), f"{inr(sum(o['amount'] for o in q))} total")
-    kpi(c[1], "High risk", str(len(high)), f"{inr(sum(o['amount'] for o in high))} at stake")
-    kpi(c[2], "Your COD refusal rate", "-" if data["cod_rto_rate"] is None else f"{data['cod_rto_rate']:.0%}",
-        "past COD orders returned (RTO)")
-    kpi(c[3], "Prepaid refusal rate", "-" if data["prepaid_rto_rate"] is None else f"{data['prepaid_rto_rate']:.0%}",
-        "why nudging to UPI pays off")
+    strip([
+        ("COD orders to ship", str(len(q)), f"{inr(sum(o['amount'] for o in q))} in total"),
+        ("High risk", str(len(high)), f"{inr(sum(o['amount'] for o in high))} at stake", "risk" if high else ""),
+        ("Your COD refusal rate", "-" if data["cod_rto_rate"] is None else f"{data['cod_rto_rate']:.0%}",
+         "past COD orders sent back"),
+        ("Prepaid refusal rate", "-" if data["prepaid_rto_rate"] is None else f"{data['prepaid_rto_rate']:.0%}",
+         "why nudging buyers to UPI pays off", "good"),
+    ])
     if not q:
         st.success("No COD orders waiting to ship.")
         return
-    st.write("")
-    lang = st.radio("Message language", ["english", "hindi"], horizontal=True,
-                    format_func=lambda x: "English" if x == "english" else "English + हिन्दी")
+    a, b = st.columns([3, 2], vertical_alignment="bottom")
+    counts = {lvl: sum(o["level"] == lvl for o in q) for lvl in ("high", "medium", "low")}
+    show = a.segmented_control("Show", ["all", "high", "medium", "low"], default="all", key="cod_filter",
+                               format_func=lambda x: f"All {len(q)}" if x == "all" else f"{x.title()} {counts[x]}")
+    lang = b.segmented_control("Message language", ["english", "hindi"], default="english", key="cod_lang",
+                               format_func=lambda x: "English" if x == "english" else "English + हिन्दी")
+    show, lang = show or "all", lang or "english"
     for o in q:
+        if show != "all" and o["level"] != show:
+            continue
         with st.container(border=True):
-            a, b = st.columns([3, 1])
-            a.markdown(f'<div class="row" style="justify-content:flex-start"><span class="oid">{esc(o["order_id"])}</span>'
-                       f'&nbsp;{badge(f"{o["level"].title()} risk · {o["score"]}/100", RISK[o["level"]])}</div>'
-                       f'<div class="prod">{esc(o["product"])} · {esc(o.get("customer_name"))} · {esc(o.get("city"))}'
-                       f'</div><div class="meta">📍 {esc(o.get("address"))} · {esc(o.get("pincode"))}</div>',
-                       unsafe_allow_html=True)
-            b.markdown(f"<div style='text-align:right;font-size:22px;font-weight:800'>{inr(o['amount'])}</div>"
-                       f"<div class='meta' style='text-align:right'>expected RTO loss ≈ {inr(o['expected_loss_inr'])}"
-                       f"</div>", unsafe_allow_html=True)
-            for r in o["reasons"]:
-                st.markdown(f'<div class="reason">• {esc(r)}</div>', unsafe_allow_html=True)
-            st.markdown(f"**👉 {o['action']}**")
-            if o["level"] != "low" and st.button("💬 Draft WhatsApp confirmation", key=f"msg_{o['order_id']}"):
+            reasons = "".join(f'<div class="reason">{esc(r)}</div>' for r in o["reasons"])
+            st.markdown(
+                f'<div class="order"><div class="score {o["level"]}"><b>{o["score"]}</b><span>{o["level"].title()} risk'
+                f'</span></div><div class="body"><div class="row"><div><span class="oid">{esc(o["order_id"])}</span>'
+                f'<div class="prod">{esc(o["product"])} for {esc(o.get("customer_name"))}, {esc(o.get("city"))}</div>'
+                f'<div class="meta">{esc(o.get("address"))} {esc(o.get("pincode"))}</div></div><div><div class="amt">'
+                f'{inr(o["amount"])}</div><div class="meta" style="text-align:right">likely loss {inr(o["expected_loss_inr"])}'
+                f'</div></div></div>{reasons}<div class="action">{esc(o["action"])}</div></div></div>',
+                unsafe_allow_html=True)
+            if o["level"] != "low" and st.button("Draft WhatsApp confirmation", key=f"msg_{o['order_id']}",
+                                                 icon=":material/chat:"):
                 st.session_state[f"msgtxt_{store}_{o['order_id']}"] = backend.cod_message(store, o, lang)
             txt = st.session_state.get(f"msgtxt_{store}_{o['order_id']}")
             if txt:
@@ -431,57 +529,65 @@ def cod_risk() -> None:
 
 # ================================================================ return insights
 def return_insights() -> None:
-    hero("Returns analyst", "Reads every return reason and complaint, finds the <b>root cause per product</b>, and "
-         "tells you exactly what to fix, with the money it saves.", ["🔎 Root causes", "✍️ Listing fixes",
-                                                                    "₹ Savings estimate"])
+    header("Return insights", "Every return reason is read and grouped into root causes per product, with the fix "
+           "and the money it saves.")
     rep = backend.insights(store)
     s = rep["summary"]
-    c = st.columns(4)
-    kpi(c[0], "Return rate", f"{s['return_rate']:.0%}", f"{s['returns']} returns · last {rep['days']} days")
-    kpi(c[1], "Refunded", inr(s["refunded_inr"]), "money given back")
-    kpi(c[2], "Lost to COD refusals", inr(s["rto_loss_inr"]), f"{s['rto_orders']} RTO shipments")
-    kpi(c[3], "Savings found", f"{inr(s['est_monthly_saving_inr'])}/mo", "if you apply the fixes below")
-    if s["top_themes"]:
-        st.markdown('<div class="section">Why customers return things</div>', unsafe_allow_html=True)
-        st.bar_chart(s["top_themes"], horizontal=True, height=220, color="#4338CA")
-        st.caption(f"Reasons grouped by {'AI' if s['classified_by'] == 'ai' else 'keyword rules (demo mode)'}.")
-    st.markdown('<div class="section">Products to fix, biggest savings first</div>', unsafe_allow_html=True)
+    strip([
+        ("Return rate", f"{s['return_rate']:.0%}", f"{s['returns']} returns in {rep['days']} days"),
+        ("Refunded", inr(s["refunded_inr"]), "money given back"),
+        ("Lost to COD refusals", inr(s["rto_loss_inr"]), f"{s['rto_orders']} parcels sent back", "risk"),
+        ("Savings found", f"{inr(s['est_monthly_saving_inr'])}/mo", "if you apply the fixes below", "good"),
+    ])
+    products = [p for p in rep["products"] if p["returns"] and not p["low_sample"]]
+    left, right = st.columns(2, gap="large")
+    with left:
+        section("Why customers return things",
+                f"Reasons grouped by {'AI' if s['classified_by'] == 'ai' else 'keyword rules (demo mode)'}")
+        if s["top_themes"]:
+            total = sum(s["top_themes"].values()) or 1
+            df = pd.DataFrame([{"reason": k, "share": v / total} for k, v in s["top_themes"].items()])
+            bar_chart(df, "reason", "share", ".0%", "Share of returns")
+    with right:
+        section("Return rate by product", "Products with at least 5 delivered orders")
+        if products:
+            df = pd.DataFrame([{"product": p["product"], "rate": p["return_rate"]} for p in products[:8]])
+            bar_chart(df, "product", "rate", ".0%", "Returned", MARIGOLD)
+    section("What to fix first", "Biggest monthly savings at the top")
     few = [p["product"] for p in rep["products"] if p["returns"] and p["low_sample"]]
-    for p in rep["products"]:
-        if not p["returns"] or p["low_sample"]:
-            continue
+    for p in products:
         colour = "red" if p["return_rate"] >= 0.3 else "amber" if p["return_rate"] >= 0.15 else "green"
-        with st.expander(f"{p['product']} · {p['return_rate']:.0%} returned · mostly {p['top_theme']} · "
-                         f"save ~{inr(p['est_monthly_saving_inr'])}/mo", expanded=p is rep["products"][0]):
+        with st.expander(f"**{p['product']}**: {p['return_rate']:.0%} returned, mostly {p['top_theme'].lower()}. "
+                         f"Save about {inr(p['est_monthly_saving_inr'])}/month", expanded=p is products[0]):
             a, b, c2 = st.columns(3)
             a.markdown(f"{badge(f'{p['return_rate']:.0%} return rate', colour)}<div class='meta'>{p['returns']} of "
                        f"{p['delivered']} delivered</div>", unsafe_allow_html=True)
-            b.markdown(f"**{p['top_share']:.0%}** say *{p['top_theme']}*")
-            c2.markdown(f"Refunded **{inr(p['refunded_inr'])}** · COD refused **{p['rto']}**")
-            st.caption("Customers said: " + " · ".join(f"“{e}”" for e in p["examples"]))
-            st.markdown(f"**👉 Fix:** {p['fix']}")
-            if st.button("✍️ Draft the listing text", key=f"fix_{p['product']}"):
+            b.markdown(f"**{p['top_share']:.0%}** say *{p['top_theme'].lower()}*")
+            c2.markdown(f"Refunded **{inr(p['refunded_inr'])}**, COD refused **{p['rto']}**")
+            st.caption("Customers said: " + "  ".join(f"“{e}”" for e in p["examples"]))
+            st.markdown(f"**Fix:** {p['fix']}")
+            if st.button("Draft the listing text", key=f"fix_{p['product']}", icon=":material/edit_note:"):
                 st.session_state[f"fixtxt_{store}_{p['product']}"] = backend.listing_fix(store, p)
             t = st.session_state.get(f"fixtxt_{store}_{p['product']}")
             if t:
                 st.code(t, language=None, wrap_lines=True)
     if few:
-        st.caption("Not enough sales yet to judge (fewer than 5 delivered): " + ", ".join(few))
+        st.caption("Too few sales to judge yet (under 5 delivered): " + ", ".join(few))
 
 
 # ================================================================ ask your data
 def ask_data() -> None:
-    hero("Ask your data", "Ask about your business in plain words. The AI writes a <b>read-only</b> query, runs it on "
-         "your store's data and explains the answer. It can never change your data or read customers' phone "
-         "numbers, emails or addresses.", ["🔒 Read-only", "🙈 No personal data", "🧾 Shows its query"])
+    header("Ask your data", "Ask about your business in plain words. The AI writes a read-only query, runs it on this "
+           "store's data and explains the answer. It can't change data or see customers' phone numbers, emails or "
+           "addresses.")
     examples = ["Which products are returned the most?", "What is my COD refusal (RTO) rate by city?",
                 "Show my revenue by month", "What are my best-selling products?",
                 "How do COD and prepaid orders compare?", "How much money did I lose to refunds in the last 30 days?"]
-    cols = st.columns(3)
-    for i, ex in enumerate(examples):
-        if cols[i % 3].button(ex, key=f"ex{i}", width="stretch"):
-            st.session_state["askq"] = ex
-    q = st.text_input("Your question", key="askq", placeholder="e.g. Which city refuses the most COD orders?")
+    q = st.text_input("Your question", key="askq", placeholder="e.g. Which city refuses the most COD orders?",
+                      label_visibility="collapsed")
+    picked = st.pills("Try one", examples, key="ask_pick", label_visibility="collapsed")
+    if picked and not q:
+        q = picked
     if not live:
         st.caption("Demo mode answers the example questions. Add an AI key to ask anything.")
     if q:
@@ -489,14 +595,17 @@ def ask_data() -> None:
             r = backend.ask(store, q)
         st.markdown(f"### {r['answer']}")
         if r["rows"]:
-            import pandas as pd
             df = pd.DataFrame(r["rows"], columns=r["columns"])
-            st.dataframe(df, hide_index=True, width="stretch")
             num = [c for c in df.columns[1:] if pd.api.types.is_numeric_dtype(df[c])]
-            if len(df) > 1 and num:
-                st.bar_chart(df.set_index(df.columns[0])[num[0]], height=260, color="#0F766E")
+            if 1 < len(df) <= 12 and num:
+                chart_df = df[[df.columns[0], num[0]]].copy()
+                chart_df.columns = ["item", "value"]
+                chart_df["item"] = chart_df["item"].astype(str)
+                is_rate = chart_df["value"].between(0, 1).all() and chart_df["value"].dtype.kind == "f"
+                bar_chart(chart_df, "item", "value", ".0%" if is_rate else ",.0f", str(num[0]))
+            st.dataframe(df, hide_index=True, width="stretch")
         if r.get("sql"):
-            with st.expander("🧾 The query I ran (read-only)"):
+            with st.expander("The query I ran (read-only)"):
                 st.code(r["sql"], language="sql")
 
 
@@ -504,74 +613,73 @@ def ask_data() -> None:
 def approvals() -> None:
     password = os.getenv("DASHBOARD_PASSWORD", "")
     if password and st.session_state.get("dash_ok") is not True:
-        hero("Approvals & tickets", "For the store owner and staff only.")
+        header("Approvals & tickets", "For the store owner and staff only.")
         if st.text_input("Owner password", type="password") != password:
-            st.info("Enter the owner password (DASHBOARD_PASSWORD) to approve refunds.")
+            st.info("Enter the owner password to approve refunds.")
             return
         st.session_state["dash_ok"] = True
-    hero("Approvals & tickets", "Refunds the AI wasn't allowed to approve on its own, and conversations that need a "
-         "human. Every decision is posted back into the customer's chat.")
+    header("Approvals & tickets", "Refunds the AI wasn't allowed to approve on its own, and conversations that need a "
+           "person. Every decision is posted back into the customer's chat.")
     m = backend.metrics(store)
     pending = backend.approvals(store)
     tickets = backend.tickets(store)
     if m.get("conversation_turns"):
-        c = st.columns(5)
-        kpi(c[0], "Messages handled", str(m["conversation_turns"]), "customer turns")
-        kpi(c[1], "Resolved by AI", f"{m['automation_rate']:.0%}", "no human needed")
-        kpi(c[2], "Escalated", f"{m['escalation_rate']:.0%}", "sent to you")
-        kpi(c[3], "Avg response", f"{m['avg_latency_ms'] / 1000:.2f}s", f"p95 {m['p95_latency_ms'] / 1000:.2f}s")
-        kpi(c[4], "AI cost", f"${m['total_cost_usd']:.4f}", f"{m['total_tokens']:,} tokens")
+        strip([
+            ("Messages handled", str(m["conversation_turns"]), "customer messages"),
+            ("Resolved by AI", f"{m['automation_rate']:.0%}", "no person needed", "good"),
+            ("Escalated", f"{m['escalation_rate']:.0%}", "sent to you"),
+            ("Average reply", f"{m['avg_latency_ms'] / 1000:.1f}s", f"slowest 5%: {m['p95_latency_ms'] / 1000:.1f}s"),
+            ("AI cost", f"${m['total_cost_usd']:.4f}", f"{m['total_tokens']:,} tokens"),
+        ])
     left, right = st.columns([3, 2], gap="large")
     with left:
-        st.markdown(f'<div class="section">⏳ Refunds waiting for you {badge(str(len(pending)), "amber")}</div>',
-                    unsafe_allow_html=True)
+        section(f"Refunds waiting for you ({len(pending)})")
         if not pending:
-            st.success("All caught up: no refunds waiting.")
+            st.success("All caught up. No refunds waiting.")
         reviewer = st.text_input("Your name", value="Store owner") if pending else "Store owner"
         for r in pending:
+            level = r.get("risk_level") or "low"
             with st.container(border=True):
-                a, b = st.columns([3, 1])
-                a.markdown(f"**{r['product']}** · `{r['order_id']}`  \n{r['customer_name']} · {r['payment_method']}")
-                b.markdown(f"<div style='text-align:right;font-size:22px;font-weight:800'>{inr(r['amount'])}</div>",
-                           unsafe_allow_html=True)
-                st.caption(f"Customer's reason: “{r['reason']}” · ref {r['refund_id']}")
-                level = r.get("risk_level") or "low"
-                why = "Above your auto-approve limit" if r.get("risk_level") != "high" else "Flagged by the fraud-risk agent"
-                st.markdown(f'{badge(f"Fraud risk: {level.title()} · {r.get("risk_score") or 0}/100", RISK.get(level, "gray"))}'
-                            f' &nbsp;<span class="meta">{esc(why)}</span>', unsafe_allow_html=True)
-                for reason in r.get("risk_reasons") or []:
-                    st.markdown(f'<div class="reason">• {esc(reason)}</div>', unsafe_allow_html=True)
+                why = "Flagged by the fraud-risk agent" if level == "high" else "Above your auto-approve limit"
+                reasons = "".join(f'<div class="reason">{esc(x)}</div>' for x in r.get("risk_reasons") or [])
+                st.markdown(
+                    f'<div class="order"><div class="score {level}"><b>{r.get("risk_score") or 0}</b><span>Fraud risk'
+                    f'</span></div><div class="body"><div class="row"><div><span class="oid">{esc(r["order_id"])}</span>'
+                    f'<div class="prod">{esc(r["product"])} for {esc(r["customer_name"])}</div><div class="meta">'
+                    f'{esc(why)}. Paid by {esc(r["payment_method"])}.</div></div><div class="amt">{inr(r["amount"])}'
+                    f'</div></div><div class="meta" style="margin-top:6px">Reason given: “{esc(r["reason"])}”</div>'
+                    f'{reasons}</div></div>', unsafe_allow_html=True)
                 ev, img = r.get("evidence"), backend.evidence(r.get("photo_path"))
                 if img or ev:
                     p1, p2 = st.columns([1, 3])
                     if img:
                         p1.image(img, width=120)
                     if ev:
-                        p2.caption(f"📸 AI photo check: {'damage visible' if ev.get('damaged') else 'no visible damage'}"
-                                   f" ({ev.get('confidence', 0):.0%}): {ev.get('description', '')}")
+                        p2.caption(f"Photo check: {'damage visible' if ev.get('damaged') else 'no visible damage'} "
+                                   f"({ev.get('confidence', 0):.0%}). {ev.get('description', '')}")
                 note = st.text_input("Note to customer (optional)", key=f"note_{r['refund_id']}")
                 x, y, _ = st.columns([1, 1, 3])
-                if x.button("✅ Approve", key=f"ap_{r['refund_id']}", type="primary", width="stretch"):
+                if x.button("Approve", key=f"ap_{r['refund_id']}", type="primary", width="stretch",
+                            icon=":material/check:"):
                     backend.decide(store, r["refund_id"], "approve", reviewer, note)
-                    st.toast("Approved. The customer has been notified in their chat.")
+                    st.toast("Approved. The customer has been told in their chat.")
                     st.rerun()
                 if y.button("Reject", key=f"rj_{r['refund_id']}", width="stretch"):
                     backend.decide(store, r["refund_id"], "reject", reviewer, note)
-                    st.toast("Rejected. The customer has been notified.")
+                    st.toast("Rejected. The customer has been told in their chat.")
                     st.rerun()
     with right:
-        st.markdown(f'<div class="section">🎫 Open tickets {badge(str(len(tickets)), "red")}</div>',
-                    unsafe_allow_html=True)
+        section(f"Open tickets ({len(tickets)})")
         if not tickets:
             st.caption("No open tickets.")
         for t in tickets:
             colour = {"high": "red", "medium": "amber"}.get(t["priority"], "gray")
             st.markdown(f'<div class="card"><div class="row"><span class="oid">{esc(t["ticket_id"])}</span>'
                         f'{badge(t["priority"].title() + " priority", colour)}</div><div class="prod">'
-                        f'{esc(t["customer_name"])}{" · " + esc(t["order_id"]) if t.get("order_id") else ""} · '
-                        f'{esc(t["category"])}</div><div class="meta">{esc(t["summary"])[:220]}</div></div>',
-                        unsafe_allow_html=True)
-        if store == DEMO and st.button("↺ Reset demo data"):
+                        f'{esc(t["customer_name"])}{", " + esc(t["order_id"]) if t.get("order_id") else ""}</div>'
+                        f'<div class="meta">{esc(t["category"]).replace("_", " ").capitalize()}: '
+                        f'{esc(t["summary"])[:220]}</div></div>', unsafe_allow_html=True)
+        if store == DEMO and st.button("Reset demo data", icon=":material/restart_alt:"):
             backend.reset(store)
             st.session_state.pop("meta", None)
             for k in [k for k in st.session_state if k.startswith("thread_")]:
@@ -608,39 +716,41 @@ def rules_editor(rules: dict, key: str) -> dict:
 
 
 def setup() -> None:
-    hero("Store setup", "Bring your own store in 2 minutes: paste your return policy, upload your orders, and the "
-         "onboarding agent turns your policy into rules the support agent follows. You review everything first.",
-         ["📄 Policy → rules", "🔒 Private database per store", "✅ You approve the rules"])
-    tab_new, tab_rules = st.tabs(["➕ Add a new store", f"📋 Rules for {names[store]}"])
+    header("Store setup", "Add your store in two minutes. Paste your return policy and upload your orders; the "
+           "onboarding agent turns the policy into rules, and you check them before anything goes live.")
+    tab_new, tab_rules = st.tabs(["Add a new store", f"Rules for {names[store]}"])
     with tab_rules:
         rules = backend.rules(store)
         edited = rules_editor(rules, f"edit_{store}")
-        if st.button("💾 Save rules", type="primary"):
+        if st.button("Save rules", type="primary", icon=":material/save:"):
             backend.update_rules(store, edited)
             st.success("Saved. The support agent uses the new rules from the next message.")
     with tab_new:
         sample_policy = (ROOT / "data" / "sample_store" / "policy.md").read_text(encoding="utf-8")
         sample_csv = (ROOT / "data" / "sample_store" / "orders.csv").read_text(encoding="utf-8")
-        st.caption("No data handy? Use the sample saree shop below, or download the CSV template.")
-        st.download_button("⬇️ Sample orders CSV", sample_csv, "sample_orders.csv", "text/csv")
-        name = st.text_input("Store name", value="Kalamkari Kraft")
-        category = st.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
-                                                      "grocery", "multi-category"])
-        policy = st.text_area("Your return & refund policy (copy it from your website)", value=sample_policy,
+        st.caption("No data handy? The form is filled with a sample saree shop. You can also download its orders CSV "
+                   "as a template.")
+        st.download_button("Sample orders CSV", sample_csv, "sample_orders.csv", "text/csv",
+                           icon=":material/download:")
+        a, b = st.columns(2)
+        name = a.text_input("Store name", value="Kalamkari Kraft")
+        category = b.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
+                                                     "grocery", "multi-category"])
+        policy = st.text_area("Your return and refund policy (copy it from your website)", value=sample_policy,
                               height=200)
         up = st.file_uploader("Your orders (CSV export)", type=["csv"],
                               help="Required columns: order_id, customer_name, phone, product, amount. Optional: "
                                    "category, payment_method, status, order_date, delivered_date, city, address, "
                                    "pincode, return_reason")
-        if st.button("🤖 Read my policy", type="primary"):
+        if st.button("Read my policy", type="primary", icon=":material/auto_awesome:"):
             with st.spinner("The onboarding agent is reading your policy..."):
                 st.session_state["proposed"] = backend.extract_rules(policy)
         if "proposed" in st.session_state:
             proposed, how = st.session_state["proposed"]
             st.success(f"Here's what I understood ({'AI' if how == 'ai' else 'rules of thumb, demo mode'}). "
-                       "Check and edit before going live:")
+                       "Check and edit before going live.")
             final = rules_editor(proposed, "new")
-            if st.button("🚀 Create store", type="primary"):
+            if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
                 csv_text = up.getvalue().decode("utf-8-sig") if up else sample_csv
                 try:
                     sid = backend.create_store(name, category, policy, csv_text, final)
@@ -648,61 +758,101 @@ def setup() -> None:
                     st.error(f"Couldn't create the store: {err}")
                 else:
                     st.session_state.pop("proposed", None)
-                    go("🏠 Overview", switch_store=sid)
-                    st.toast(f"{name} is live! 🎉")
+                    go("overview", switch_store=sid)
+                    st.toast(f"{name} is live.")
                     st.rerun()
 
 
 # ================================================================ how it works
 FLOW = """digraph G {
-  rankdir=LR; bgcolor="transparent"; compound=true;
-  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#C7D2FE", fillcolor="#EEF2FF"];
-  edge [color="#9CA3AF", fontname="Helvetica", fontsize=9];
-  seller [label="Seller\\npolicy + orders CSV", fillcolor="#FCE7F3", color="#FBCFE8"];
-  onb [label="🤖 Onboarding agent\\npolicy → StoreRules", fillcolor="#E0F2FE", color="#BAE6FD"];
-  store [label="🔒 Store tenant\\nown DB · vectors · rules", fillcolor="#F1F5F9", color="#CBD5E1"];
+  rankdir=LR; bgcolor="transparent"; compound=true; nodesep=0.25;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#BFD3D0", fillcolor="#FFFFFF",
+        fontcolor="#132A2C", penwidth=1.2];
+  edge [color="#8FA5A2", fontname="Helvetica", fontsize=9, fontcolor="#5E6F70"];
+  seller [label="Seller\\npolicy + orders CSV", fillcolor="#FCEFD6", color="#E9C886"];
+  onb [label="Onboarding agent\\npolicy → rules"];
+  store [label="Store tenant\\nown database, vectors, rules", fillcolor="#E3F1EF", color="#9CC7C2"];
   seller -> onb -> store [label="seller approves"];
-  subgraph cluster_agents { label="AI operations team"; style="rounded,dashed"; color="#C7D2FE"; fontname="Helvetica";
-    sup [label="💬 Support agent\\nLangGraph · RAG · voice · photo"];
-    fraud [label="🕵️ Fraud-risk agent", fillcolor="#FEE2E2", color="#FECACA"];
-    rto [label="📦 COD RTO-risk agent", fillcolor="#FEF3C7", color="#FDE68A"];
-    ret [label="📈 Returns analyst", fillcolor="#DCFCE7", color="#BBF7D0"];
-    ana [label="🧠 Data analyst\\nsafe text-to-SQL"]; }
+  subgraph cluster_agents { label="AI operations team"; style="rounded,dashed"; color="#9CC7C2"; fontname="Helvetica";
+    fontcolor="#0B6E75";
+    sup [label="Support agent\\nLangGraph, RAG, voice, photo"];
+    fraud [label="Fraud-risk agent"];
+    rto [label="COD risk agent"];
+    ret [label="Returns analyst"];
+    ana [label="Data analyst\\nsafe text-to-SQL"]; }
   store -> sup; store -> rto; store -> ret; store -> ana; sup -> fraud;
-  owner [label="🧑‍💼 Owner\\napprovals · fixes · confirmations", fillcolor="#FCE7F3", color="#FBCFE8"];
+  owner [label="Owner\\napprovals, fixes, confirmations", fillcolor="#FCEFD6", color="#E9C886"];
   fraud -> owner; rto -> owner; ret -> owner; sup -> owner [label="big refunds"];
 }"""
 
 
 def how() -> None:
-    hero("How SellerPilot works", "Big platforms build AI support, fraud and returns tooling in-house. SellerPilot "
-         "packages it as an AI operations team any small seller can switch on, with each store fully isolated.")
+    header("How SellerPilot works", "Big platforms build AI support, fraud and returns tools in-house. SellerPilot "
+           "gives any small seller the same team, with each store's data kept separate.")
     st.graphviz_chart(FLOW, width="stretch")
-    rows = [("🤖 Onboarding agent", "Reads the seller's own policy and proposes machine-checkable rules (return windows, "
-             "non-returnable items, approval limits). The seller reviews them; from then on money decisions are code."),
-            ("💬 Support agent", "LangGraph workflow with RAG over the store's policy, voice in Indian languages, AI photo "
-             "checks, guardrails, and human approval above the store's limit."),
-            ("🕵️ Fraud-risk agent", "Explainable score from refund history, refund rate and photo evidence; high risk "
-             "goes to the owner, the customer only hears 'routine check'."),
-            ("📦 COD RTO-risk agent", "Scores Cash-on-Delivery orders before dispatch from pincode history, buyer "
-             "history and address quality; drafts WhatsApp confirmations."),
-            ("📈 Returns analyst", "Groups return reasons into root causes per product and drafts listing fixes with ₹ "
-             "savings."),
-            ("🧠 Data analyst", "Plain-English questions → validated, read-only SQL with a SQLite authorizer that "
-             "blocks writes and blanks personal data.")]
-    for (t1, d1), (t2, d2) in zip(rows[::2], rows[1::2]):
-        a, b = st.columns(2)
-        with a, st.container(border=True):
-            st.markdown(f"**{t1}**")
-            st.caption(d1)
-        with b, st.container(border=True):
-            st.markdown(f"**{t2}**")
-            st.caption(d2)
-    st.caption("Stack: Python · LangGraph · Groq/OpenAI-compatible LLMs · Whisper · Qdrant + BM25 · SQLite "
-               "(database-per-tenant) · Pydantic · FastAPI · MCP · Streamlit · pytest · Docker")
-    st.link_button("⭐ View the code on GitHub", GITHUB_URL)
+    rows = [("Onboarding agent", "Reads the seller's own policy and proposes rules (return windows, non-returnable "
+             "items, approval limits). The seller reviews them; from then on, money decisions are made in code."),
+            ("Support agent", "A LangGraph workflow that searches the store's policy, understands voice in Indian "
+             "languages, checks damage photos, and asks the owner above the store's limit."),
+            ("Fraud-risk agent", "An explainable score from refund history and photo evidence. High risk goes to "
+             "the owner; the customer only hears 'routine check'."),
+            ("COD risk agent", "Scores cash-on-delivery orders before dispatch from pincode history, buyer history "
+             "and address quality, and drafts WhatsApp confirmations."),
+            ("Returns analyst", "Groups return reasons into root causes per product and drafts listing fixes with "
+             "the rupees they save."),
+            ("Data analyst", "Turns plain questions into checked, read-only SQL. The database itself blocks writes "
+             "and hides personal data.")]
+    for pair in (rows[0:2], rows[2:4], rows[4:6]):
+        cols = st.columns(2)
+        for col, (title, text) in zip(cols, pair):
+            col.markdown(f'<div class="agent"><b>{esc(title)}</b><p>{esc(text)}</p></div>', unsafe_allow_html=True)
+        st.write("")
+    st.caption("Built with Python, LangGraph, Groq and OpenAI-compatible LLMs, Whisper, Qdrant with BM25, SQLite "
+               "(one database per store), Pydantic, FastAPI, MCP, Streamlit, pytest and Docker.")
+    st.link_button("View the code on GitHub", GITHUB_URL, icon=":material/code:")
 
 
-{"🏠 Overview": overview, "💬 Customer support": support, "📦 COD risk": cod_risk,
- "📈 Return insights": return_insights, "🧠 Ask your data": ask_data, "🧑‍💼 Approvals & tickets": approvals,
- "⚙️ Store setup": setup, "ℹ️ How it works": how}.get(page, overview)()
+# ================================================================ navigation & sidebar
+PAGES = {
+    "overview": ("Overview", ":material/space_dashboard:", overview),
+    "support": ("Customer support", ":material/forum:", support),
+    "cod": ("COD risk", ":material/local_shipping:", cod_risk),
+    "returns": ("Return insights", ":material/assignment_return:", return_insights),
+    "ask": ("Ask your data", ":material/query_stats:", ask_data),
+    "approvals": ("Approvals & tickets", ":material/task_alt:", approvals),
+    "setup": ("Store setup", ":material/storefront:", setup),
+    "how": ("How it works", ":material/schema:", how),
+}
+pages = {k: st.Page(fn, title=t, icon=i, default=k == "overview", **({} if k == "overview" else {"url_path": k}))
+         for k, (t, i, fn) in PAGES.items()}
+current = st.navigation(list(pages.values()), position="hidden")
+
+if "_switch_store" in st.session_state:
+    st.session_state["store"] = st.session_state.pop("_switch_store")
+if "_goto" in st.session_state:
+    st.switch_page(pages[st.session_state.pop("_goto")])
+
+with st.sidebar:
+    st.markdown('<div class="brand"><div class="mark">₹</div><div><b>SellerPilot</b><small>Your AI operations team'
+                '</small></div></div>', unsafe_allow_html=True)
+    if live:
+        st.markdown(f'<div class="mode live"><i></i>Live AI: {esc(health["model"])}</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="mode demo"><i></i>Demo AI (rule-based)</div>', unsafe_allow_html=True)
+    stores = backend.stores()
+    ids = [s["store_id"] for s in stores]
+    names = {s["store_id"]: s["name"] for s in stores}
+    if st.session_state.get("store") not in ids:
+        st.session_state["store"] = ids[0]
+    store = st.selectbox("Store", ids, format_func=names.get, key="store")
+    st.button("Add your store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
+    for label, keys in (("Today", ["overview"]), ("Your AI team", ["support", "cod", "returns", "ask"]),
+                        ("Your desk", ["approvals", "setup"]), ("About", ["how"])):
+        st.markdown(f'<div class="navlabel">{label}</div>', unsafe_allow_html=True)
+        for k in keys:
+            st.page_link(pages[k], width="stretch")
+    if not live:
+        st.caption("Add an `LLM_API_KEY` secret to switch on the real model, voice and photo checks.")
+    st.caption(f"[Code on GitHub]({GITHUB_URL})")
+
+current.run()

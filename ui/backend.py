@@ -130,6 +130,10 @@ class LocalBackend:
         out = ask(self.llm, self.svc(store).db, question)
         return out | {"rows": [list(r) for r in out["rows"]]}
 
+    def trends(self, store):
+        from supportpilot.analyst import trends
+        return trends(self.svc(store).db)
+
 
 class HttpBackend:
     """Same interface over the REST API (see api.py)."""
@@ -235,6 +239,9 @@ class HttpBackend:
 
     def ask(self, store, question):
         return self._req("POST", f"/stores/{store}/ask", admin=True, json={"question": question})
+
+    def trends(self, store):
+        return self._req("GET", f"/stores/{store}/trends", admin=True)
 
 
 def load_secrets_into_env() -> None:
