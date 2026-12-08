@@ -31,18 +31,49 @@ class LocalBackend:
         settings.policies_dir = str(ROOT / "data" / "policies")
         settings.data_dir = str(ROOT / "storage")
         self.settings = settings
+        from supportpilot.accounts import Accounts
         self.reg = StoreRegistry(settings)
         self.llm = self.reg.llm
+        self.accounts = Accounts(self.reg.meta)
 
     def svc(self, store):
         return self.reg.service(store)
 
     # ---- platform
     def health(self):
-        return {"llm_provider": self.settings.llm_provider, "model": self.llm.model}
+        return {"llm_provider": self.settings.llm_provider, "model": self.llm.model,
+                "permanent_storage": bool(self.reg.snapshots), "accounts": True}
 
-    def stores(self):
-        return self.reg.list_stores()
+    def stores(self, user_id=None):
+        return self.reg.list_stores(user_id)
+
+    def can_access(self, store, user_id):
+        return self.reg.can_access(store, user_id)
+
+    # ---- accounts & plans
+    def signup(self, email, name, password):
+        user = self.accounts.signup(email, name, password)
+        self.reg.persist()
+        return user
+
+    def login(self, email, password):
+        return self.accounts.login(email, password)
+
+    def user(self, user_id):
+        return self.accounts.get(user_id)
+
+    def start_trial(self, user_id, plan="growth"):
+        user = self.accounts.start_trial(user_id, plan)
+        self.reg.persist()
+        return user
+
+    def usage(self, user_id):
+        """Stores owned and AI customer replies used this month across them."""
+        since = self.accounts.month_start()
+        stores = [s for s in self.reg.list_stores(user_id) if s["owner_id"] == user_id]
+        msgs = sum(self.svc(s["store_id"]).db.one("SELECT COUNT(*) AS n FROM runs WHERE created_at >= ?",
+                                                    (since,))["n"] for s in stores)
+        return {"stores": len(stores), "ai_messages": msgs}
 
     def rules(self, store):
         return self.reg.get(store)["rules"].model_dump()
@@ -56,9 +87,15 @@ class LocalBackend:
         rules, how = extract_rules(self.llm, policy)
         return rules.model_dump(), how
 
-    def create_store(self, name, category, policy, csv_text, rules: dict):
+    def create_store(self, name, category, policy, csv_text, rules: dict, user_id=None):
         from supportpilot.schemas import StoreRules
-        return self.reg.create_store(name, policy, csv_text, StoreRules.model_validate(rules), category)
+        user = self.accounts.get(user_id) if user_id else None
+        if user is None:
+            raise PermissionError("Create a free account first, so your store stays private to you.")
+        rows = max(0, len([ln for ln in csv_text.splitlines() if ln.strip()]) - 1)
+        self.accounts.check_new_store(user, self.reg.owned_count(user_id), rows)
+        return self.reg.create_store(name, policy, csv_text, StoreRules.model_validate(rules), category,
+                                     owner_id=user_id)
 
     # ---- customer support
     def customers(self, store, limit=25):
@@ -73,7 +110,17 @@ class LocalBackend:
         return self.svc(store).get_thread(customer, thread_id)["messages"]
 
     def stream(self, store, customer, message, thread_id, photo=None, photo_mime="image/jpeg") -> Iterator[dict]:
+        owner = (self.reg.get(store) or {}).get("owner_id")
+        if owner:
+            user = self.accounts.get(owner)
+            lim = self.accounts.limits(user)
+            if user and self.usage(owner)["ai_messages"] >= lim["ai_messages"]:
+                yield {"type": "final", "reply": "Sorry, this store has used its AI replies for this month. The owner "
+                       "will reply to you personally.", "thread_id": thread_id or "", "outcome": "escalated",
+                       "path": [], "metrics": {}, "limit_reached": True}
+                return
         yield from self.svc(store).stream(customer, message, thread_id, photo, photo_mime)
+        self.reg.persist()
 
     def transcribe(self, store, customer, audio: bytes) -> str:
         return self.svc(store).transcribe(audio)
@@ -90,8 +137,10 @@ class LocalBackend:
 
     def decide(self, store, refund_id, decision, reviewer, note):
         from supportpilot.schemas import ApprovalDecision
-        return self.svc(store).resume_refund(refund_id, ApprovalDecision(decision=decision, reviewer=reviewer,
-                                                                         note=note))
+        out = self.svc(store).resume_refund(refund_id, ApprovalDecision(decision=decision, reviewer=reviewer,
+                                                                        note=note))
+        self.reg.persist()
+        return out
 
     def tickets(self, store):
         return self.svc(store).services.list_tickets()
@@ -136,8 +185,17 @@ class LocalBackend:
 
 
 class HttpBackend:
-    """Same interface over the REST API (see api.py)."""
+    """Same interface over the REST API (see api.py). Seller accounts live in the embedded app; the API is the
+    admin/integration surface (protected by ADMIN_API_KEY), so it sees every store."""
     mode = "api"
+
+    def can_access(self, store, user_id):
+        return True
+
+    def _no_accounts(self, *a, **k):
+        raise NotImplementedError("Seller accounts are available when the app runs without API_URL.")
+
+    signup = login = user = start_trial = usage = _no_accounts
 
     def __init__(self, url: str, admin_key: str):
         self.url, self.admin_key = url.rstrip("/"), admin_key
@@ -159,7 +217,7 @@ class HttpBackend:
     def health(self):
         return self._req("GET", "/health")
 
-    def stores(self):
+    def stores(self, user_id=None):
         return self._req("GET", "/stores")
 
     def rules(self, store):
@@ -172,7 +230,7 @@ class HttpBackend:
         r = self._req("POST", "/onboarding/extract-rules", admin=True, json={"policy_text": policy})
         return r["rules"], r["how"]
 
-    def create_store(self, name, category, policy, csv_text, rules):
+    def create_store(self, name, category, policy, csv_text, rules, user_id=None):
         return self._req("POST", "/stores", admin=True, json={"name": name, "category": category,
                                                               "policy_text": policy, "orders_csv": csv_text,
                                                               "rules": rules})["store_id"]

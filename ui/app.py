@@ -19,6 +19,11 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backend import HttpBackend, LocalBackend, load_secrets_into_env  # noqa: E402
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT_DIR))
+from supportpilot.accounts import PLANS, TRIAL_DAYS, LimitError  # noqa: E402
+from supportpilot.rto import whatsapp_link  # noqa: E402
+
 st.set_page_config(page_title="SellerPilot · AI ops team for small sellers", page_icon="🛍️", layout="wide",
                    initial_sidebar_state="expanded")
 load_secrets_into_env()
@@ -239,6 +244,20 @@ def orders_chart(monthly: list[dict]) -> None:
     show_chart(lines + points + ends, 250, right_pad=62)
 
 
+def user_id() -> str | None:
+    return st.session_state.get("user_id")
+
+
+def current_user() -> dict | None:
+    uid = user_id()
+    if not uid or backend.mode == "api":
+        return None
+    try:
+        return backend.user(uid)
+    except Exception:
+        return None
+
+
 def go(page: str, **extra) -> None:
     """Switch page (and optionally store) on the next run; widgets can't be changed after they're drawn."""
     st.session_state["_goto"] = page
@@ -273,6 +292,11 @@ def overview() -> None:
     hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greet = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
     header(greet, f"Here's what your AI team found at <b>{esc(names[store])}</b> and what needs you today.")
+    if store == DEMO and not user_id() and backend.mode != "api":
+        a, b = st.columns([5, 1], vertical_alignment="center")
+        a.info("You're exploring a demo store with sample data. Create a free account to add your own store.",
+               icon=":material/storefront:")
+        b.button("Sign up free", type="primary", on_click=go, args=("account",), width="stretch", key="ov_signup")
     m = backend.metrics(store)
     cod = backend.cod_queue(store)
     ins = backend.insights(store)
@@ -526,6 +550,10 @@ def cod_risk() -> None:
             txt = st.session_state.get(f"msgtxt_{store}_{o['order_id']}")
             if txt:
                 st.code(txt, language=None, wrap_lines=True)
+                link = whatsapp_link(o.get("phone"), txt)
+                if link:
+                    st.link_button("Send on WhatsApp", link, icon=":material/send:", type="primary")
+                    st.caption("Opens WhatsApp with this message ready. You press send.")
 
 
 # ================================================================ return insights
@@ -613,7 +641,7 @@ def ask_data() -> None:
 # ================================================================ approvals & tickets
 def approvals() -> None:
     password = os.getenv("DASHBOARD_PASSWORD", "")
-    if password and st.session_state.get("dash_ok") is not True:
+    if password and store == DEMO and st.session_state.get("dash_ok") is not True:
         header("Approvals & tickets", "For the store owner and staff only.")
         if st.text_input("Owner password", type="password") != password:
             st.info("Enter the owner password to approve refunds.")
@@ -723,10 +751,19 @@ def setup() -> None:
     with tab_rules:
         rules = backend.rules(store)
         edited = rules_editor(rules, f"edit_{store}")
-        if st.button("Save rules", type="primary", icon=":material/save:"):
+        demo_locked = store == DEMO and backend.mode != "api"
+        if demo_locked:
+            st.caption("The demo store's rules are shared by every visitor, so they're read-only. Your own store's "
+                       "rules can be changed here any time.")
+        if st.button("Save rules", type="primary", icon=":material/save:", disabled=demo_locked):
             backend.update_rules(store, edited)
             st.success("Saved. The support agent uses the new rules from the next message.")
     with tab_new:
+        if backend.mode != "api" and not user_id():
+            st.info("Create a free account first, so your store and your customers' data stay private to you.",
+                    icon=":material/lock:")
+            st.button("Sign up free", type="primary", on_click=go, args=("account",), key="setup_signup")
+            return
         sample_policy = (ROOT / "data" / "sample_store" / "policy.md").read_text(encoding="utf-8")
         sample_csv = (ROOT / "data" / "sample_store" / "orders.csv").read_text(encoding="utf-8")
         st.caption("No data handy? The form is filled with a sample saree shop. You can also download its orders CSV "
@@ -754,7 +791,10 @@ def setup() -> None:
             if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
                 csv_text = up.getvalue().decode("utf-8-sig") if up else sample_csv
                 try:
-                    sid = backend.create_store(name, category, policy, csv_text, final)
+                    sid = backend.create_store(name, category, policy, csv_text, final, user_id=user_id())
+                except LimitError as err:
+                    st.warning(str(err), icon=":material/workspace_premium:")
+                    st.button("See plans", on_click=go, args=("account",), key="limit_plans")
                 except Exception as err:
                     st.error(f"Couldn't create the store: {err}")
                 else:
@@ -813,6 +853,100 @@ def how() -> None:
     st.link_button("View the code on GitHub", GITHUB_URL, icon=":material/code:")
 
 
+
+# ================================================================ plans & account
+def plan_cards(user: dict | None) -> None:
+    cols = st.columns(3, gap="medium")
+    current_plan = user["effective_plan"] if user else None
+    for col, (key, p) in zip(cols, PLANS.items()):
+        with col, st.container(border=True):
+            price = "Free" if not p["price_inr"] else f"₹{p['price_inr']:,}/month"
+            tag = badge("Your plan", "green") if key == current_plan else ""
+            st.markdown(f'<div class="row"><b style="font-family:Bricolage Grotesque;font-size:1.2rem">{p["name"]}'
+                        f'</b>{tag}</div><div class="strip-v" style="font:700 1.5rem Bricolage Grotesque;margin:4px 0 '
+                        f'8px 0">{price}</div>' + "".join(f'<div class="reason">{esc(f)}</div>' for f in p["features"]),
+                        unsafe_allow_html=True)
+            if not user or key == "free" or key == current_plan:
+                continue
+            if not user.get("trial_ends"):
+                if st.button(f"Try {p['name']} free for {TRIAL_DAYS} days", key=f"trial_{key}", width="stretch",
+                             type="primary" if key == "growth" else "secondary"):
+                    backend.start_trial(user["user_id"], key)
+                    st.toast(f"{p['name']} trial started. Enjoy!")
+                    st.rerun()
+            else:
+                st.button(f"Upgrade to {p['name']}", key=f"up_{key}", width="stretch", disabled=True,
+                          help="Online payments (UPI and cards via Razorpay) open soon.")
+
+
+def account() -> None:
+    if backend.mode == "api":
+        header("Plans & account", "Seller accounts run in the all-in-one app. This copy talks to the admin API.")
+        plan_cards(None)
+        return
+    user = current_user()
+    if not user:
+        header("Plans & account", "Create a free account to add your own store. Your store's data is private to "
+               "you, and you can explore the demo store without signing up.")
+        left, right = st.columns([2, 3], gap="large")
+        with left, st.container(border=True):
+            tab_up, tab_in = st.tabs(["Create account", "Log in"])
+            with tab_up, st.form("signup"):
+                name = st.text_input("Your name")
+                email = st.text_input("Email")
+                pw = st.text_input("Password", type="password", help="At least 8 characters")
+                if st.form_submit_button("Create free account", type="primary", width="stretch"):
+                    try:
+                        u = backend.signup(email, name, pw)
+                    except ValueError as err:
+                        st.error(str(err))
+                    else:
+                        st.session_state["user_id"] = u["user_id"]
+                        go("setup")
+                        st.rerun()
+            with tab_in, st.form("login"):
+                email = st.text_input("Email", key="li_email")
+                pw = st.text_input("Password", type="password", key="li_pw")
+                fails = st.session_state.get("login_fails", 0)
+                if st.form_submit_button("Log in", type="primary", width="stretch"):
+                    if fails >= 5:
+                        st.error("Too many attempts. Reload the page and try again in a minute.")
+                    elif (u := backend.login(email, pw)) is None:
+                        st.session_state["login_fails"] = fails + 1
+                        st.error("That email and password don't match.")
+                    else:
+                        st.session_state.pop("login_fails", None)
+                        st.session_state["user_id"] = u["user_id"]
+                        own = [x for x in backend.stores(u["user_id"]) if x.get("owner_id") == u["user_id"]]
+                        go("overview", **({"switch_store": own[0]["store_id"]} if own else {}))
+                        st.rerun()
+        with right:
+            section("Plans", "Start free. Every paid plan has a free trial.")
+            plan_cards(None)
+        return
+    lim = PLANS[user["effective_plan"]]
+    header(f"Hi, {user['name'].split()[0]}", f"Signed in as {esc(user['email'])}.")
+    use = backend.usage(user["user_id"])
+    trial = ""
+    if user.get("trial_plan") and user["effective_plan"] == user["trial_plan"]:
+        trial = f"trial until {user['trial_ends'][:10]}"
+    strip([
+        ("Plan", lim["name"], trial or ("free forever" if user["effective_plan"] == "free" else "monthly")),
+        ("Stores", f"{use['stores']} of {lim['stores']}", "you own"),
+        ("AI replies this month", f"{use['ai_messages']:,}", f"of {lim['ai_messages']:,} included",
+         "risk" if use["ai_messages"] >= lim["ai_messages"] else ""),
+        ("Storage", "Permanent" if health.get("permanent_storage") else "This server only",
+         "saved to Postgres" if health.get("permanent_storage") else "add DATABASE_URL to keep data",
+         "good" if health.get("permanent_storage") else "risk"),
+    ])
+    section("Plans")
+    plan_cards(user)
+    st.write("")
+    if st.button("Log out", icon=":material/logout:"):
+        for k in ("user_id", "store", "meta"):
+            st.session_state.pop(k, None)
+        st.rerun()
+
 # ================================================================ navigation & sidebar
 PAGES = {
     "overview": ("Overview", ":material/space_dashboard:", overview),
@@ -822,6 +956,7 @@ PAGES = {
     "ask": ("Ask your data", ":material/query_stats:", ask_data),
     "approvals": ("Approvals & tickets", ":material/task_alt:", approvals),
     "setup": ("Store setup", ":material/storefront:", setup),
+    "account": ("Plans & account", ":material/account_circle:", account),
     "how": ("How it works", ":material/schema:", how),
 }
 pages = {k: st.Page(fn, title=t, icon=i, default=k == "overview", **({} if k == "overview" else {"url_path": k}))
@@ -836,19 +971,29 @@ if "_goto" in st.session_state:
 with st.sidebar:
     st.markdown('<div class="brand"><div class="mark">₹</div><div><b>SellerPilot</b><small>Your AI operations team'
                 '</small></div></div>', unsafe_allow_html=True)
+    me = current_user()
+    if me:
+        st.markdown(f'<div class="mode live"><i></i>{esc(me["name"])}, {esc(PLANS[me["effective_plan"]]["name"])} '
+                    'plan</div>', unsafe_allow_html=True)
     if live:
         st.markdown(f'<div class="mode live"><i></i>Live AI: {esc(health["model"])}</div>', unsafe_allow_html=True)
     else:
         st.markdown('<div class="mode demo"><i></i>Demo AI (rule-based)</div>', unsafe_allow_html=True)
-    stores = backend.stores()
+    if user_id() and current_user() is None:
+        st.session_state.pop("user_id", None)
+    stores = backend.stores(user_id())
     ids = [s["store_id"] for s in stores]
     names = {s["store_id"]: s["name"] for s in stores}
     if st.session_state.get("store") not in ids:
         st.session_state["store"] = ids[0]
     store = st.selectbox("Store", ids, format_func=names.get, key="store")
-    st.button("Add your store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
+    if backend.mode != "api" and not me:
+        st.button("Sign up free", icon=":material/person_add:", width="stretch", type="primary", on_click=go,
+                  args=("account",), key="sb_signup")
+    else:
+        st.button("Add your store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
     for label, keys in (("Today", ["overview"]), ("Your AI team", ["support", "cod", "returns", "ask"]),
-                        ("Your desk", ["approvals", "setup"]), ("About", ["how"])):
+                        ("Your desk", ["approvals", "setup", "account"]), ("About", ["how"])):
         st.markdown(f'<div class="navlabel">{label}</div>', unsafe_allow_html=True)
         for k in keys:
             st.page_link(pages[k], width="stretch")
