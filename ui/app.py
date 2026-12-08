@@ -133,8 +133,12 @@ def hero(title: str, text: str, tags: list[str] | None = None) -> None:
                 unsafe_allow_html=True)
 
 
+APP_VERSION = "sellerpilot-3.0"
+
+
 @st.cache_resource(show_spinner="Starting SellerPilot (loading stores and agents)...")
-def get_backend():
+def get_backend(version: str = APP_VERSION):
+    # `version` is part of the cache key: a redeploy with new backend code must not reuse an old cached object
     url = os.getenv("API_URL", "").strip()
     return HttpBackend(url, os.getenv("ADMIN_API_KEY", "admin-demo-key")) if url else LocalBackend()
 
@@ -145,7 +149,7 @@ def speak(text: str, language: str) -> bytes | None:
     return text_to_speech(text, language)
 
 
-backend = get_backend()
+backend = get_backend(APP_VERSION)
 try:
     health = backend.health()
 except Exception:
