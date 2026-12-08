@@ -176,19 +176,35 @@ class Database:
         missing = {"order_id", "customer_name", "phone", "product", "amount"} - cols
         if missing:
             raise ValueError(f"CSV is missing required columns: {sorted(missing)}")
+        customers, orders, refunds, errors = self._records(
+            ({k.strip().lower(): (v or "").strip() for k, v in raw.items() if k} for raw in reader), start=2)
+        if not orders:
+            raise ValueError("No valid order rows found. " + "; ".join(errors[:3]))
+        with self.conn() as c:
+            self._reset(c)
+            c.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", list(customers.values()))
+            c.executemany(f"INSERT OR REPLACE INTO orders ({','.join(ORDER_COLS)}) VALUES "
+                          f"({','.join('?' * len(ORDER_COLS))})", orders)
+            c.executemany("INSERT OR IGNORE INTO refunds (refund_id, order_id, customer_id, amount, reason, status, "
+                          "auto_approved, created_at) VALUES (?,?,?,?,?,'approved',1,?)", refunds)
+        return {"customers": len(customers), "orders": len(orders), "returns": len(refunds), "errors": errors}
+
+    @staticmethod
+    def _records(rows, start: int = 1):
+        """Normalise order rows (CSV or a live connector) into customer, order and refund records."""
         customers, orders, refunds, errors = {}, [], [], []
-        for n, raw in enumerate(reader, start=2):
-            r = {k.strip().lower(): (v or "").strip() for k, v in raw.items() if k}
+        for n, r in enumerate(rows, start=start):
             try:
-                amount = int(float(r["amount"].replace(",", "").replace("₹", "")))
-            except ValueError:
-                errors.append(f"row {n}: bad amount '{r['amount']}'")
+                amount = int(float(str(r["amount"]).replace(",", "").replace("₹", "")))
+            except (ValueError, KeyError):
+                errors.append(f"row {n}: bad amount '{r.get('amount')}'")
                 continue
-            phone = r["phone"]
-            cid = "C" + hashlib.sha1(phone.encode()).hexdigest()[:6].upper()
-            customers[cid] = (cid, r["customer_name"], r.get("email", ""), phone, r.get("city", ""), "regular")
-            oid = r["order_id"].upper()
-            orders.append((oid, cid, r["product"], (r.get("category") or "general").lower(), amount,
+            key = r.get("phone") or r.get("email") or r.get("customer_key") or r.get("customer_name") or ""
+            cid = "C" + hashlib.sha1(key.encode()).hexdigest()[:6].upper()
+            customers[cid] = (cid, r.get("customer_name") or "Customer", r.get("email", ""), r.get("phone", ""),
+                              r.get("city", ""), "regular")
+            oid = str(r["order_id"]).upper()
+            orders.append((oid, cid, r.get("product") or "Item", (r.get("category") or "general").lower(), amount,
                            r.get("payment_method") or "UPI", (r.get("status") or "placed").lower().replace(" ", "_"),
                            r.get("order_date") or date.today().isoformat(), r.get("expected_date") or None,
                            r.get("delivered_date") or None, r.get("courier") or None, r.get("tracking_id") or None,
@@ -196,11 +212,13 @@ class Database:
             if r.get("return_reason"):
                 refunds.append((f"REF-{oid[-6:]}", oid, cid, amount, r["return_reason"],
                                 r.get("delivered_date") or r.get("order_date") or date.today().isoformat()))
-        if not orders:
-            raise ValueError("No valid order rows found. " + "; ".join(errors[:3]))
+        return customers, orders, refunds, errors
+
+    def upsert_orders(self, rows: list[dict]) -> dict:
+        """Add or update orders from a live connector (keeps everything else, unlike a CSV import)."""
+        customers, orders, refunds, errors = self._records(rows)
         with self.conn() as c:
-            self._reset(c)
-            c.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", list(customers.values()))
+            c.executemany("INSERT OR REPLACE INTO customers VALUES (?,?,?,?,?,?)", list(customers.values()))
             c.executemany(f"INSERT OR REPLACE INTO orders ({','.join(ORDER_COLS)}) VALUES "
                           f"({','.join('?' * len(ORDER_COLS))})", orders)
             c.executemany("INSERT OR IGNORE INTO refunds (refund_id, order_id, customer_id, amount, reason, status, "

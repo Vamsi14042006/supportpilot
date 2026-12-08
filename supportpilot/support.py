@@ -44,14 +44,14 @@ class SupportService:
     @classmethod
     def create(cls, cfg: Settings | None = None, in_memory: bool = False, llm: BaseLLM | None = None,
                reseed: bool = False, memory_vectors: bool = False,
-               rules: "StoreRules | None" = None) -> "SupportService":
+               rules: "StoreRules | None" = None, seed_if_empty: bool = True) -> "SupportService":
         """in_memory: everything in RAM (tests). memory_vectors: keep the database on disk but build the
         small policy index in RAM - lets the CLI/MCP server run alongside the API, because embedded
         (local-folder) Qdrant allows only one process at a time."""
         cfg = cfg or default_settings
         data = Path(cfg.data_dir)
         db = Database(":memory:" if in_memory else data / "supportpilot.db")
-        if reseed or db.is_empty():
+        if reseed or (seed_if_empty and db.is_empty()):
             db.seed()
         embedder = get_embedder(cfg)
         local_vectors = in_memory or memory_vectors

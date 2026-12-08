@@ -10,8 +10,13 @@ cannot query another store's data (database-per-tenant isolation).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 import re
+import secrets
+import time
 import shutil
 import threading
 import uuid
@@ -46,6 +51,11 @@ class StoreRegistry:
         self.meta = Database(self.root / "registry.db")
         self.meta.execute("CREATE TABLE IF NOT EXISTS stores (store_id TEXT PRIMARY KEY, name TEXT, category TEXT, "
                           "rules TEXT, is_demo INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        self.meta.execute("CREATE TABLE IF NOT EXISTS connections (store_id TEXT PRIMARY KEY, kind TEXT, shop TEXT, "
+                          "client_id TEXT, secret TEXT, last_sync TEXT, last_status TEXT, last_report TEXT)")
+        self.meta.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+        self._clients: dict = {}
+        self._last_poll: dict[str, float] = {}
         cols = {r["name"] for r in self.meta.query("PRAGMA table_info(stores)")}
         if "owner_id" not in cols:
             self.meta.execute("ALTER TABLE stores ADD COLUMN owner_id TEXT")
@@ -102,7 +112,9 @@ class StoreRegistry:
             (d / "policies").mkdir(parents=True)
             (d / "policies" / "policy.md").write_text(f"# {name}: Returns, Refunds and Shipping Policy\n\n"
                                                       f"{policy_text.strip()}\n", encoding="utf-8")
-            report = Database(d / "supportpilot.db").import_orders_csv(orders_csv)
+            store_db = Database(d / "supportpilot.db")
+            report = store_db.import_orders_csv(orders_csv) if orders_csv.strip() else \
+                {"customers": 0, "orders": 0, "returns": 0, "errors": [], "note": "connect a live source"}
         except Exception:
             shutil.rmtree(d, ignore_errors=True)
             raise
@@ -135,10 +147,85 @@ class StoreRegistry:
                 cfg = replace(self.cfg, data_dir=str(self.store_dir(store_id)),
                               policies_dir=str(self.store_dir(store_id) / "policies"),
                               collection=f"policies_{store_id.replace('-', '_')}")
-            svc = SupportService.create(cfg, llm=self.llm, memory_vectors=True, rules=meta["rules"])
+            svc = SupportService.create(cfg, llm=self.llm, memory_vectors=True, rules=meta["rules"],
+                                        seed_if_empty=bool(meta["is_demo"]))
             svc.store_id, svc.store_name = store_id, meta["name"]
             self._services[store_id] = svc
             return svc
+
+    # ---------------------------------------------------------------- live connections (Shopify)
+    def _fernet(self):
+        from cryptography.fernet import Fernet
+        key = os.getenv("SECRET_KEY", "").strip()
+        if not key:  # no app secret configured: keep a generated one (encrypts at rest; set SECRET_KEY in production)
+            row = self.meta.one("SELECT value FROM settings WHERE key='fernet'")
+            key = row["value"] if row else secrets.token_urlsafe(32)
+            if not row:
+                self.meta.execute("INSERT INTO settings VALUES ('fernet', ?)", (key,))
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
+
+    def connection(self, store_id: str) -> dict | None:
+        """Public view of a store's live connection (never includes the secret)."""
+        row = self.meta.one("SELECT kind, shop, client_id, last_sync, last_status, last_report FROM connections "
+                            "WHERE store_id=?", (store_id,))
+        if row:
+            row["client_id"] = row["client_id"][:6] + "…" if row["client_id"] else ""
+            row["last_report"] = json.loads(row["last_report"] or "{}")
+        return row
+
+    def _client(self, store_id: str):
+        from .shopify import ShopifyClient
+        if store_id not in self._clients:
+            row = self.meta.one("SELECT * FROM connections WHERE store_id=?", (store_id,))
+            if not row:
+                return None
+            secret = self._fernet().decrypt(row["secret"].encode()).decode()
+            self._clients[store_id] = ShopifyClient(row["shop"], row["client_id"], secret, http=self._http)
+        return self._clients[store_id]
+
+    _http = None  # tests inject an httpx client with a mock transport
+
+    def connect_shopify(self, store_id: str, shop: str, client_id: str, client_secret: str) -> dict:
+        """Check the credentials with Shopify, save them encrypted, and run the first full sync."""
+        from .shopify import ShopifyClient
+        client = ShopifyClient(shop, client_id, client_secret, http=self._http)
+        client.token()  # fails fast with a seller-friendly message if anything is wrong
+        self.meta.execute("INSERT OR REPLACE INTO connections (store_id, kind, shop, client_id, secret) VALUES "
+                          "(?, 'shopify', ?, ?, ?)", (store_id, client.shop, client.client_id,
+                                                      self._fernet().encrypt(client_secret.encode()).decode()))
+        self._clients[store_id] = client
+        return self.sync(store_id, force=True)
+
+    def disconnect(self, store_id: str) -> None:
+        self.meta.execute("DELETE FROM connections WHERE store_id=?", (store_id,))
+        self._clients.pop(store_id, None)
+        self.persist()
+
+    def sync(self, store_id: str, force: bool = False, min_interval: float = 25.0) -> dict | None:
+        """Pull new and updated orders from the live source. Cheap to call often: rate-limited per store."""
+        from .shopify import ShopifyError, sync_store
+        client = self._client(store_id)
+        if client is None:
+            return None
+        now = time.time()
+        if not force and now - self._last_poll.get(store_id, 0) < min_interval:
+            return {"skipped": True}
+        self._last_poll[store_id] = now
+        row = self.meta.one("SELECT last_sync FROM connections WHERE store_id=?", (store_id,))
+        try:
+            report = sync_store(self.service(store_id).db, client, None if force else row["last_sync"])
+        except ShopifyError as err:
+            self.meta.execute("UPDATE connections SET last_status=? WHERE store_id=?", (str(err), store_id))
+            raise
+        except Exception as err:  # network blips: keep the old data, report, try again next poll
+            self.meta.execute("UPDATE connections SET last_status=? WHERE store_id=?",
+                              (f"Couldn't reach Shopify ({type(err).__name__}). Retrying.", store_id))
+            return {"error": type(err).__name__}
+        self.meta.execute("UPDATE connections SET last_sync=?, last_status='ok', last_report=? WHERE store_id=?",
+                          (report["synced_at"], json.dumps(report), store_id))
+        if report["fetched"]:
+            self.persist()
+        return report
 
     def reset_demo(self) -> None:
         self.service(DEMO_ID).db.seed()
