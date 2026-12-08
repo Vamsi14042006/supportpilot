@@ -177,3 +177,21 @@ def ask(llm: BaseLLM, db: Database, question: str) -> dict:
             last_err = str(err)
     return {"question": question, "sql": None, "columns": [], "rows": [], "how": "error",
             "answer": f"I couldn't build a working query for that ({last_err}). Try rephrasing."}
+
+
+def trends(db, months: int = 6, today=None) -> dict:
+    """Chart data for the dashboard: orders per month by payment type (full months only) and the COD refusal
+    rate per city (cities with at least 5 settled COD orders)."""
+    from datetime import date
+    current = (today or date.today()).strftime("%Y-%m")
+    monthly = db.query(
+        "SELECT substr(order_date,1,7) AS month, CASE WHEN payment_method='COD' THEN 'COD' ELSE 'Prepaid' END AS "
+        "payment, COUNT(*) AS orders FROM orders WHERE order_date IS NOT NULL AND substr(order_date,1,7) < ? "
+        "GROUP BY month, payment ORDER BY month", (current,))
+    keep = sorted({r["month"] for r in monthly})[-months:]
+    cities = db.query(
+        "SELECT COALESCE(NULLIF(c.city,''),'Unknown') AS city, COUNT(*) AS orders, "
+        "ROUND(AVG(o.status='rto'), 3) AS rto_rate FROM orders o LEFT JOIN customers c USING(customer_id) "
+        "WHERE o.payment_method='COD' AND o.status IN ('rto','delivered') GROUP BY 1 HAVING COUNT(*) >= 5 "
+        "ORDER BY rto_rate DESC LIMIT 8")
+    return {"monthly": [r for r in monthly if r["month"] in keep], "cities": cities}
