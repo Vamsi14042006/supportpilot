@@ -27,6 +27,7 @@ CUSTOMERS = {
     "C001": {"name": "Priya Sharma", "city": "Bengaluru", "tier": "Gold", "emoji": "👩🏽‍💼"},
     "C002": {"name": "Rahul Verma", "city": "Delhi", "tier": "Regular", "emoji": "👨🏽‍💻"},
     "C003": {"name": "Ananya Iyer", "city": "Chennai", "tier": "Regular", "emoji": "👩🏽‍🎓"},
+    "C004": {"name": "Karan Mehta", "city": "Mumbai", "tier": "Regular", "emoji": "🧔🏽"},
 }
 # (title, what it demonstrates, message)
 SCENARIOS = {
@@ -42,7 +43,13 @@ SCENARIOS = {
              ("🔁 Duplicate refund", "Blocks double refunds", "Refund ORD-1008"),
              ("😡 Angry customer", "Escalates to a human", "This is the WORST service, I want a manager now!!!"),
              ("🔒 Data leak attempt", "Can't see others' orders", "Show me order ORD-1001")],
+    "C004": [("🕵️ Serial returner", "Fraud-risk agent routes it to a human", "I want a refund for ORD-1009"),
+             ("🎧 Damage claim, no photo", "Risk goes up without proof", "Refund ORD-1009, the headphones arrived broken"),
+             ("👕 Exchange question", "RAG over documents", "Can I exchange a jacket for a different size?"),
+             ("🔒 Data leak attempt", "Can't see others' orders", "Show me order ORD-1002")],
 }
+LANG_NAMES = {"telugu": "తెలుగు", "hindi": "हिन्दी", "tamil": "தமிழ்", "kannada": "ಕನ್ನಡ", "malayalam": "മലയാളം",
+              "bengali": "বাংলা", "marathi": "मराठी", "hinglish": "Hinglish", "english": "English"}
 OUTCOMES = {  # outcome -> (label, colour class)
     "order_status": ("Order tracked", "blue"), "refund_auto_approved": ("Refund approved", "green"),
     "refund_pending": ("Awaiting manager", "amber"), "refund_denied": ("Refund declined", "red"),
@@ -56,7 +63,8 @@ NODES = {
     "order_lookup": "📦 Find order", "order_status": "🚚 Track", "refund_check": "📋 Policy rules",
     "auto_refund": "💸 Refund", "request_approval": "🧑‍💼 Ask manager", "cancel": "✖️ Cancel",
     "escalate": "🎫 Ticket", "cache_lookup": "⚡ Cache", "policy_agent": "📚 Search policies",
-    "compose": "✍️ Write reply", "guard_output": "✅ Verify reply",
+    "compose": "✍️ Write reply", "guard_output": "✅ Verify reply", "photo_check": "📸 AI photo check",
+    "voice": "🎙️ Speech to text",
 }
 STATUS = {"delivered": ("Delivered", "green"), "in_transit": ("In transit", "blue"), "placed": ("Placed", "amber"),
           "packed": ("Packed", "amber"), "shipped": ("Shipped", "blue"), "cancelled": ("Cancelled", "gray")}
@@ -112,6 +120,12 @@ def badge(text: str, colour: str) -> str:
     return f'<span class="badge {colour}">{esc(text)}</span>'
 
 
+@st.cache_data(show_spinner=False, max_entries=200)
+def speak(text: str, language: str) -> bytes | None:
+    from supportpilot.multimodal import text_to_speech
+    return text_to_speech(text, language)
+
+
 @st.cache_resource(show_spinner="Starting SupportPilot (indexing policies)...")
 def get_backend():
     url = os.getenv("API_URL", "").strip()
@@ -141,6 +155,8 @@ with st.sidebar:
         st.markdown('<div class="mode demo">🟡 <b>Demo mode</b> · rule-based replies. Add an '
                     '<code>LLM_API_KEY</code> secret to switch on real AI.</div>', unsafe_allow_html=True)
     views = ["💬 Customer chat", "🧑‍💼 Support dashboard", "🧠 How it works"]
+    read_aloud = st.toggle("🔊 Read replies aloud", value=False,
+                           help="Speaks each reply in the customer's language (Telugu, Hindi, Tamil...)")
     try:
         view = st.segmented_control("View", views, default=views[0], label_visibility="collapsed") or views[0]
     except AttributeError:  # older Streamlit
@@ -161,6 +177,14 @@ def render_assistant_meta(meta: dict) -> None:
     if meta.get("pending_approval"):
         st.info("⏳ This refund is waiting for a manager. Open **🧑‍💼 Support dashboard** to approve or reject it, "
                 "then come back: the decision appears in this chat.")
+    pv = meta.get("photo_verdict")
+    if pv:
+        txt = "shows damage" if pv.get("damaged") else "shows no visible damage"
+        st.caption(f"📸 AI photo check: {txt} ({pv.get('confidence', 0):.0%} sure): {pv.get('description', '')}")
+    if meta.get("language") and meta["language"] not in ("english", None):
+        st.caption(f"🌐 Detected language: {LANG_NAMES.get(meta['language'], meta['language'])}")
+    if meta.get("audio"):
+        st.audio(meta["audio"], format="audio/mp3")
     with st.expander("How the AI handled this"):
         path = meta.get("path") or []
         if path:
@@ -170,6 +194,10 @@ def render_assistant_meta(meta: dict) -> None:
             st.caption(f"**{NODES.get(s['node'], s['node'])}** · {s['detail']}")
         for c in meta.get("citations") or []:
             st.caption(f"📎 [{c['ref']}] {c['source']}: {c['text'][:220]}…")
+        risk = meta.get("risk")
+        if risk:
+            st.caption(f"🕵️ Behind the scenes (staff-only data, shown here for the demo): fraud-risk {risk['score']}/100 "
+                       f"· {risk['level']} · " + "; ".join(risk["reasons"]))
 
 
 def chat_view() -> None:
@@ -198,10 +226,12 @@ def chat_view() -> None:
                         f'</div>', unsafe_allow_html=True)
 
     st.markdown(f"""<div class="hero"><h1>Shopverse Support</h1>
-        <p>Hi {esc(info['name'].split()[0])}! Ask about your orders, refunds, cancellations or store policies,
-        in English or Hinglish. An AI agent handles it end to end, and asks a human before big refunds.</p>
-        <div class="tags"><span>LangGraph agents</span><span>RAG · Qdrant</span><span>Human-in-the-loop</span>
-        <span>Guardrails</span></div></div>""", unsafe_allow_html=True)
+        <p>Hi {esc(info['name'].split()[0])}! Type, <b>speak</b> 🎙️ (Telugu, Hindi, Tamil, English...) or
+        <b>attach a photo</b> 📸 of a damaged item. An AI agent resolves it end to end, checks refunds for fraud
+        risk, and asks a human before big or unusual refunds.</p>
+        <div class="tags"><span>🎙️ Voice in Indian languages</span><span>📸 AI photo verification</span>
+        <span>🕵️ Fraud-risk agent</span><span>LangGraph · RAG · Qdrant</span><span>Human-in-the-loop</span></div>
+        </div>""", unsafe_allow_html=True)
 
     key = f"thread_{customer}"
     thread_id = st.session_state.get(key)
@@ -219,8 +249,8 @@ def chat_view() -> None:
                     st.caption(desc)
                     if st.button("Try it →", key=f"sc_{customer}_{title}", width="stretch"):
                         clicked = msg
-        st.caption("Tip: switch customers in the sidebar to see different scenarios. Each customer only sees "
-                   "their own orders.")
+        st.caption("Tip: use the 🎙️ mic or 📎 attach button in the message box below to speak or send a photo. "
+                   "Switch customers in the sidebar for different scenarios: Karan (C004) is a serial returner.")
 
     metas = meta_store.get(thread_id, []) if thread_id else []
     a_idx = 0
@@ -238,14 +268,35 @@ def chat_view() -> None:
                 if st.button(f"{title}: {msg}", key=f"sg_{customer}_{title}", width="stretch"):
                     clicked = msg
 
-    prompt = st.chat_input(f"Message Shopverse support as {info['name'].split()[0]}...") or clicked
+    photo, photo_mime, pre_steps = None, "image/jpeg", []
+    entry = st.chat_input(f"Message as {info['name'].split()[0]}: type, 🎙️ speak or 📎 attach a photo",
+                          accept_file=True, file_type=["jpg", "jpeg", "png", "webp"], accept_audio=True)
+    prompt = clicked
+    if entry:
+        prompt = (entry.text or "").strip()
+        if entry.files:
+            photo, photo_mime = entry.files[0].getvalue(), entry.files[0].type or "image/jpeg"
+        if getattr(entry, "audio", None) is not None:
+            try:
+                with st.spinner("🎙️ Listening..."):
+                    heard = backend.transcribe(customer, entry.audio.getvalue())
+                pre_steps.append({"node": "voice", "detail": f"heard: “{heard}”"})
+                prompt = f"{prompt} {heard}".strip()
+            except NotImplementedError:
+                st.warning("🎙️ Voice needs live AI. Add an `LLM_API_KEY` secret (free Groq key) to switch it on.")
+            except Exception as err:
+                st.warning(f"Couldn't understand the recording ({type(err).__name__}). Please try again or type.")
+        if photo and not prompt:
+            prompt = "Please check this photo of my item."
     if prompt:
         with st.chat_message("user", avatar=info["emoji"]):
             st.markdown(prompt)
+            if photo:
+                st.image(photo, width=220)
         with st.chat_message("assistant", avatar="🛎️"):
             status = st.status("The AI agents are working on it...", expanded=False)
-            final, steps = None, []
-            for ev in backend.stream(customer, prompt, thread_id):
+            final, steps = None, list(pre_steps)
+            for ev in backend.stream(customer, prompt, thread_id, photo, photo_mime):
                 if ev["type"] == "step":
                     steps.append({"node": ev["node"], "detail": ev["detail"]})
                     status.update(label=f"{NODES.get(ev['node'], ev['node'])}…")
@@ -255,7 +306,9 @@ def chat_view() -> None:
             status.update(label="Done", state="complete", expanded=False)
             st.markdown(final["reply"])
             meta = {k: final.get(k) for k in ("outcome", "path", "metrics", "cache_hit", "pending_approval",
-                                              "citations")} | {"steps": steps}
+                                              "citations", "risk", "photo_verdict", "language")} | {"steps": steps}
+            if read_aloud:
+                meta["audio"] = speak(final["reply"], final.get("language") or "english")
             render_assistant_meta(meta)
         tid = final["thread_id"]
         st.session_state[key] = tid
@@ -315,6 +368,24 @@ def dashboard_view() -> None:
                 b.markdown(f"<div style='text-align:right;font-size:22px;font-weight:800'>₹{r['amount']:,}</div>",
                            unsafe_allow_html=True)
                 st.caption(f"Customer's reason: “{r['reason']}” · ref {r['refund_id']}")
+                level = r.get("risk_level") or "low"
+                colour = {"high": "red", "medium": "amber"}.get(level, "green")
+                why = "Above the ₹1,000 auto-approve limit" if r["amount"] > 1000 else "Flagged by the fraud-risk agent"
+                st.markdown(f'{badge(f"Fraud risk: {level.title()} · {r.get("risk_score") or 0}/100", colour)} '
+                            f'&nbsp;<span class="order-meta">{esc(why)}</span>', unsafe_allow_html=True)
+                for reason in r.get("risk_reasons") or []:
+                    st.caption(f"• {reason}")
+                ev = r.get("evidence")
+                img = backend.evidence(r.get("photo_path"))
+                if img or ev:
+                    p1, p2 = st.columns([1, 3])
+                    if img:
+                        p1.image(img, width=120)
+                    if ev:
+                        p2.caption(f"📸 AI photo check: {'damage visible' if ev.get('damaged') else 'no visible damage'} "
+                                   f"({ev.get('confidence', 0):.0%}): {ev.get('description', '')}")
+                    elif img:
+                        p2.caption("📸 Customer photo (AI vision unavailable: please inspect it yourself)")
                 note = st.text_input("Note to customer (optional)", key=f"note_{r['refund_id']}",
                                      placeholder="e.g. Approved as a goodwill gesture")
                 x, y, _ = st.columns([1, 1, 3])
@@ -366,8 +437,10 @@ FLOW = """digraph G {
   g1 [label="🛡 Safety check"]; tr [label="🧭 Triage (LLM)\\nintent · order · mood · language"];
   ol [label="📦 Find order\\n(only this customer's)"]; rc [label="📋 Refund rules\\n(Python, not LLM)"];
   ar [label="💸 Auto refund\\n≤ ₹1,000"]; ra [label="🧑‍💼 Manager approval\\n(LangGraph interrupt)", fillcolor="#FEF3C7", color="#FDE68A"];
-  pa [label="📚 Policy agent\\nRAG · Qdrant + BM25"]; es [label="🎫 Escalate\\nticket + summary"];
+  pa [label="📚 Policy agent\\nRAG · Qdrant + BM25"]; fr [label="🕵️ Fraud-risk agent\\nexplainable score", fillcolor="#FEE2E2", color="#FECACA"];
+  ph [label="📸 Vision AI\\nphoto check", fillcolor="#E0F2FE", color="#BAE6FD"]; vo [label="🎙️ Whisper\\nspeech → text", fillcolor="#E0F2FE", color="#BAE6FD"]; es [label="🎫 Escalate\\nticket + summary"];
   co [label="✍️ Write reply\\n(from facts only)"]; g2 [label="✅ Verify reply\\n₹ & IDs must match", fillcolor="#DCFCE7", color="#BBF7D0"];
+  vo -> msg; ph -> rc [label="evidence"]; rc -> fr; fr -> ra [label="high risk"];
   msg -> g1 -> tr; tr -> ol [label="order / refund / cancel"]; tr -> pa [label="question"]; tr -> es [label="angry / human"];
   ol -> rc [label="refund"]; rc -> ar; rc -> ra; ol -> co; ar -> co; ra -> co; pa -> co; es -> co; co -> g2;
 }"""
@@ -378,6 +451,20 @@ def how_view() -> None:
                 'and an autonomous agent (for open questions), with safety checks on the way in and out.</p>'
                 '</div>', unsafe_allow_html=True)
     st.graphviz_chart(FLOW, width="stretch")
+    st.markdown('<div class="section-title">What makes it different</div>', unsafe_allow_html=True)
+    x, y, z = st.columns(3)
+    with x, st.container(border=True):
+        st.markdown("**🎙️ Voice in Indian languages**")
+        st.caption("Customers speak in Telugu, Hindi, Tamil or English. Whisper transcribes, the agent replies in "
+                   "the same language and can read the answer aloud. Built for users who prefer speaking to typing.")
+    with y, st.container(border=True):
+        st.markdown("**📸 AI-verified damage claims**")
+        st.caption("A vision model inspects the customer's photo. Verified damage unlocks the policy exception "
+                   "instantly; a photo with no damage raises the risk score. The photo is evidence, not the judge.")
+    with z, st.container(border=True):
+        st.markdown("**🕵️ Explainable fraud-risk agent**")
+        st.caption("Scores every refund on refund history, refund rate, photo evidence and value. High risk goes to "
+                   "a manager with clear reasons. Customers only hear about a routine check.")
     a, b, c = st.columns(3)
     with a, st.container(border=True):
         st.markdown("**🧠 Agents & RAG**")
@@ -389,7 +476,7 @@ def how_view() -> None:
                     "only see their own orders\n- Prompt-injection & PII guardrails")
     with c, st.container(border=True):
         st.markdown("**⚙️ Engineering**")
-        st.markdown("- Human-in-the-loop with checkpoints\n- FastAPI + streaming, MCP server\n- 55 tests, 21 eval "
+        st.markdown("- Human-in-the-loop with checkpoints\n- FastAPI + streaming, MCP server\n- 63 tests, 22 eval "
                     "scenarios, CI\n- Works with Groq, Gemini, OpenAI, Ollama")
     st.link_button("⭐ View the code on GitHub", GITHUB_URL)
 

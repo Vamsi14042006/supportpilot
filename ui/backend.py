@@ -42,13 +42,29 @@ class HttpBackend:
     def thread(self, customer, thread_id):
         return self._req("GET", f"/threads/{thread_id}", customer=customer)["messages"]
 
-    def stream(self, customer, message, thread_id) -> Iterator[dict]:
-        with httpx.stream("POST", f"{self.url}/chat/stream", json={"message": message, "thread_id": thread_id},
+    def stream(self, customer, message, thread_id, photo: bytes | None = None,
+               photo_mime: str = "image/jpeg") -> Iterator[dict]:
+        import base64
+        body = {"message": message, "thread_id": thread_id}
+        if photo:
+            body |= {"image_base64": base64.b64encode(photo).decode(), "image_mime": photo_mime}
+        with httpx.stream("POST", f"{self.url}/chat/stream", json=body,
                           headers={"X-Customer-Id": customer}, timeout=120) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if line.startswith("data: "):
                     yield json.loads(line[6:])
+
+    def transcribe(self, customer, audio: bytes) -> str:
+        r = httpx.post(f"{self.url}/transcribe", files={"file": ("voice.wav", audio, "audio/wav")},
+                       headers={"X-Customer-Id": customer}, timeout=120)
+        if r.status_code == 501:
+            raise NotImplementedError(r.json().get("detail"))
+        r.raise_for_status()
+        return r.json()["text"]
+
+    def evidence(self, path):
+        return None  # photos stay on the API server
 
     def approvals(self):
         return self._req("GET", "/admin/approvals", admin=True)
@@ -92,8 +108,18 @@ class LocalBackend:
     def thread(self, customer, thread_id):
         return self.svc.get_thread(customer, thread_id)["messages"]
 
-    def stream(self, customer, message, thread_id) -> Iterator[dict]:
-        yield from self.svc.stream(customer, message, thread_id)
+    def stream(self, customer, message, thread_id, photo: bytes | None = None,
+               photo_mime: str = "image/jpeg") -> Iterator[dict]:
+        yield from self.svc.stream(customer, message, thread_id, photo, photo_mime)
+
+    def transcribe(self, customer, audio: bytes) -> str:
+        return self.svc.transcribe(audio)
+
+    def evidence(self, path):
+        try:
+            return Path(path).read_bytes() if path else None
+        except OSError:
+            return None
 
     def approvals(self):
         return self.svc.pending_approvals()
