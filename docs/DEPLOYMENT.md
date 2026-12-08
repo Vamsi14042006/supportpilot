@@ -1,4 +1,4 @@
-# 🚀 Deploying SupportPilot (free)
+# 🚀 Deploying SellerPilot (free)
 
 You'll end up with a public link like `https://your-name-supportpilot.streamlit.app` to put on your resume and LinkedIn.
 
