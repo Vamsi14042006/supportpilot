@@ -860,10 +860,10 @@ def plan_cards(user: dict | None) -> None:
     current_plan = user["effective_plan"] if user else None
     for col, (key, p) in zip(cols, PLANS.items()):
         with col, st.container(border=True):
-            price = "Free" if not p["price_inr"] else f"₹{p['price_inr']:,}/month"
+            price = "Free" if not p["price_inr"] else f"₹{p['price_inr']:,}/mo"
             tag = badge("Your plan", "green") if key == current_plan else ""
             st.markdown(f'<div class="row"><b style="font-family:Bricolage Grotesque;font-size:1.2rem">{p["name"]}'
-                        f'</b>{tag}</div><div class="strip-v" style="font:700 1.5rem Bricolage Grotesque;margin:4px 0 '
+                        f'</b>{tag}</div><div class="strip-v" style="font:700 1.35rem Bricolage Grotesque;white-space:nowrap;margin:4px 0 '
                         f'8px 0">{price}</div>' + "".join(f'<div class="reason">{esc(f)}</div>' for f in p["features"]),
                         unsafe_allow_html=True)
             if not user or key == "free" or key == current_plan:
