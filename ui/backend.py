@@ -1,10 +1,11 @@
-"""Two ways for the UI to reach the support engine:
+"""Two ways for the UI to reach the agents:
 
-* HttpBackend  - calls the FastAPI service (production-style: separate frontend and backend).
-* LocalBackend - runs SupportService inside the Streamlit process (one-app deployment, e.g.
-                 Streamlit Community Cloud, or running locally without starting the API).
+* LocalBackend - runs the StoreRegistry (all stores + agents) inside the Streamlit process
+                 (one-app deployment such as Streamlit Community Cloud, or local use).
+* HttpBackend  - calls the FastAPI service (production-style separate frontend/backend).
 
-Set API_URL to use the HTTP backend; leave it empty for the local one.
+Set API_URL to use the HTTP backend; leave it empty for the local one. Every method takes a
+store_id: each seller's data lives in its own isolated store.
 """
 from __future__ import annotations
 
@@ -17,103 +18,65 @@ from typing import Iterator
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-class HttpBackend:
-    mode = "api"
-
-    def __init__(self, url: str, admin_key: str):
-        self.url, self.admin_key = url.rstrip("/"), admin_key
-
-    def _req(self, method: str, path: str, customer: str | None = None, admin: bool = False, **kw):
-        headers = {"X-Customer-Id": customer} if customer else {}
-        if admin:
-            headers["X-Admin-Key"] = self.admin_key
-        r = httpx.request(method, f"{self.url}{path}", headers=headers, timeout=120, **kw)
-        r.raise_for_status()
-        return r.json()
-
-    def health(self):
-        return self._req("GET", "/health")
-
-    def orders(self, customer):
-        return self._req("GET", "/me/orders", customer=customer)
-
-    def thread(self, customer, thread_id):
-        return self._req("GET", f"/threads/{thread_id}", customer=customer)["messages"]
-
-    def stream(self, customer, message, thread_id, photo: bytes | None = None,
-               photo_mime: str = "image/jpeg") -> Iterator[dict]:
-        import base64
-        body = {"message": message, "thread_id": thread_id}
-        if photo:
-            body |= {"image_base64": base64.b64encode(photo).decode(), "image_mime": photo_mime}
-        with httpx.stream("POST", f"{self.url}/chat/stream", json=body,
-                          headers={"X-Customer-Id": customer}, timeout=120) as r:
-            r.raise_for_status()
-            for line in r.iter_lines():
-                if line.startswith("data: "):
-                    yield json.loads(line[6:])
-
-    def transcribe(self, customer, audio: bytes) -> str:
-        r = httpx.post(f"{self.url}/transcribe", files={"file": ("voice.wav", audio, "audio/wav")},
-                       headers={"X-Customer-Id": customer}, timeout=120)
-        if r.status_code == 501:
-            raise NotImplementedError(r.json().get("detail"))
-        r.raise_for_status()
-        return r.json()["text"]
-
-    def evidence(self, path):
-        return None  # photos stay on the API server
-
-    def approvals(self):
-        return self._req("GET", "/admin/approvals", admin=True)
-
-    def decide(self, refund_id, decision, reviewer, note):
-        return self._req("POST", f"/admin/approvals/{refund_id}", admin=True,
-                         json={"decision": decision, "reviewer": reviewer, "note": note})
-
-    def tickets(self):
-        return self._req("GET", "/admin/tickets", admin=True)
-
-    def metrics(self):
-        return self._req("GET", "/admin/metrics", admin=True)
-
-    def graph(self):
-        return self._req("GET", "/admin/graph", admin=True)["mermaid"]
-
-    def reset(self):
-        self._req("POST", "/admin/reset-demo", admin=True)
+sys.path.insert(0, str(ROOT))
 
 
 class LocalBackend:
     mode = "embedded"
 
     def __init__(self):
-        sys.path.insert(0, str(ROOT))
         from supportpilot.config import settings
-        from supportpilot.support import SupportService
+        from supportpilot.stores import StoreRegistry
 
-        settings.policies_dir = str(ROOT / "data" / "policies")  # independent of the working directory
+        settings.policies_dir = str(ROOT / "data" / "policies")
         settings.data_dir = str(ROOT / "storage")
         self.settings = settings
-        self.svc = SupportService.create(memory_vectors=True)
+        self.reg = StoreRegistry(settings)
+        self.llm = self.reg.llm
 
+    def svc(self, store):
+        return self.reg.service(store)
+
+    # ---- platform
     def health(self):
-        return {"llm_provider": self.settings.llm_provider, "model": self.svc.llm.model}
+        return {"llm_provider": self.settings.llm_provider, "model": self.llm.model}
 
-    def orders(self, customer):
-        return self.svc.services.list_orders(customer)
+    def stores(self):
+        return self.reg.list_stores()
 
-    def thread(self, customer, thread_id):
-        return self.svc.get_thread(customer, thread_id)["messages"]
+    def rules(self, store):
+        return self.reg.get(store)["rules"].model_dump()
 
-    def stream(self, customer, message, thread_id, photo: bytes | None = None,
-               photo_mime: str = "image/jpeg") -> Iterator[dict]:
-        yield from self.svc.stream(customer, message, thread_id, photo, photo_mime)
+    def update_rules(self, store, rules: dict):
+        from supportpilot.schemas import StoreRules
+        self.reg.update_rules(store, StoreRules.model_validate(rules))
 
-    def transcribe(self, customer, audio: bytes) -> str:
-        return self.svc.transcribe(audio)
+    def extract_rules(self, policy: str):
+        from supportpilot.onboarding import extract_rules
+        rules, how = extract_rules(self.llm, policy)
+        return rules.model_dump(), how
+
+    def create_store(self, name, category, policy, csv_text, rules: dict):
+        from supportpilot.schemas import StoreRules
+        return self.reg.create_store(name, policy, csv_text, StoreRules.model_validate(rules), category)
+
+    # ---- customer support
+    def customers(self, store, limit=25):
+        return self.svc(store).db.query("SELECT c.customer_id, c.name, c.city, c.tier, COUNT(o.order_id) AS orders FROM "
+                                        "customers c JOIN orders o USING(customer_id) GROUP BY c.customer_id "
+                                        "ORDER BY MAX(o.order_date) DESC LIMIT ?", (limit,))
+
+    def orders(self, store, customer):
+        return self.svc(store).services.list_orders(customer)
+
+    def thread(self, store, customer, thread_id):
+        return self.svc(store).get_thread(customer, thread_id)["messages"]
+
+    def stream(self, store, customer, message, thread_id, photo=None, photo_mime="image/jpeg") -> Iterator[dict]:
+        yield from self.svc(store).stream(customer, message, thread_id, photo, photo_mime)
+
+    def transcribe(self, store, customer, audio: bytes) -> str:
+        return self.svc(store).transcribe(audio)
 
     def evidence(self, path):
         try:
@@ -121,24 +84,157 @@ class LocalBackend:
         except OSError:
             return None
 
-    def approvals(self):
-        return self.svc.pending_approvals()
+    # ---- seller ops
+    def approvals(self, store):
+        return self.svc(store).pending_approvals()
 
-    def decide(self, refund_id, decision, reviewer, note):
+    def decide(self, store, refund_id, decision, reviewer, note):
         from supportpilot.schemas import ApprovalDecision
-        return self.svc.resume_refund(refund_id, ApprovalDecision(decision=decision, reviewer=reviewer, note=note))
+        return self.svc(store).resume_refund(refund_id, ApprovalDecision(decision=decision, reviewer=reviewer,
+                                                                         note=note))
 
-    def tickets(self):
-        return self.svc.services.list_tickets()
+    def tickets(self, store):
+        return self.svc(store).services.list_tickets()
 
-    def metrics(self):
-        return self.svc.metrics()
+    def metrics(self, store):
+        return self.svc(store).metrics()
 
-    def graph(self):
-        return self.svc.graph.mermaid()
+    def graph(self, store):
+        return self.svc(store).graph.mermaid()
 
-    def reset(self):
-        self.svc.db.seed()
+    def reset(self, store):
+        self.svc(store).db.seed()
+
+    def cod_queue(self, store):
+        from supportpilot.rto import cod_queue, store_cod_rto_rate
+        db = self.svc(store).db
+        prepaid = db.one("SELECT SUM(status='rto') AS r, COUNT(*) AS n FROM orders WHERE payment_method!='COD' AND "
+                         "status IN ('rto','delivered')")
+        return {"orders": cod_queue(db), "cod_rto_rate": store_cod_rto_rate(db),
+                "prepaid_rto_rate": (prepaid["r"] or 0) / prepaid["n"] if prepaid and prepaid["n"] else None}
+
+    def cod_message(self, store, risk: dict, language: str):
+        from supportpilot.rto import confirmation_message
+        return confirmation_message(self.llm, risk, self.reg.get(store)["name"], language)
+
+    def insights(self, store):
+        from supportpilot.insights import returns_report
+        return returns_report(self.svc(store).db, self.llm)
+
+    def listing_fix(self, store, product: dict):
+        from supportpilot.insights import draft_listing_fix
+        return draft_listing_fix(self.llm, product)
+
+    def ask(self, store, question: str):
+        from supportpilot.analyst import ask
+        out = ask(self.llm, self.svc(store).db, question)
+        return out | {"rows": [list(r) for r in out["rows"]]}
+
+
+class HttpBackend:
+    """Same interface over the REST API (see api.py)."""
+    mode = "api"
+
+    def __init__(self, url: str, admin_key: str):
+        self.url, self.admin_key = url.rstrip("/"), admin_key
+
+    def _req(self, method, path, store=None, customer=None, admin=False, **kw):
+        headers = {}
+        if store:
+            headers["X-Store-Id"] = store
+        if customer:
+            headers["X-Customer-Id"] = customer
+        if admin:
+            headers["X-Admin-Key"] = self.admin_key
+        r = httpx.request(method, f"{self.url}{path}", headers=headers, timeout=120, **kw)
+        if r.status_code == 501:
+            raise NotImplementedError(r.json().get("detail"))
+        r.raise_for_status()
+        return r.json()
+
+    def health(self):
+        return self._req("GET", "/health")
+
+    def stores(self):
+        return self._req("GET", "/stores")
+
+    def rules(self, store):
+        return self._req("GET", f"/stores/{store}/rules", admin=True)
+
+    def update_rules(self, store, rules):
+        self._req("PUT", f"/stores/{store}/rules", admin=True, json=rules)
+
+    def extract_rules(self, policy):
+        r = self._req("POST", "/onboarding/extract-rules", admin=True, json={"policy_text": policy})
+        return r["rules"], r["how"]
+
+    def create_store(self, name, category, policy, csv_text, rules):
+        return self._req("POST", "/stores", admin=True, json={"name": name, "category": category,
+                                                              "policy_text": policy, "orders_csv": csv_text,
+                                                              "rules": rules})["store_id"]
+
+    def customers(self, store, limit=25):
+        return self._req("GET", f"/stores/{store}/customers", admin=True)
+
+    def orders(self, store, customer):
+        return self._req("GET", "/me/orders", store=store, customer=customer)
+
+    def thread(self, store, customer, thread_id):
+        return self._req("GET", f"/threads/{thread_id}", store=store, customer=customer)["messages"]
+
+    def stream(self, store, customer, message, thread_id, photo=None, photo_mime="image/jpeg"):
+        import base64
+        body = {"message": message, "thread_id": thread_id}
+        if photo:
+            body |= {"image_base64": base64.b64encode(photo).decode(), "image_mime": photo_mime}
+        with httpx.stream("POST", f"{self.url}/chat/stream", json=body, timeout=120,
+                          headers={"X-Customer-Id": customer, "X-Store-Id": store}) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                if line.startswith("data: "):
+                    yield json.loads(line[6:])
+
+    def transcribe(self, store, customer, audio):
+        return self._req("POST", "/transcribe", store=store, customer=customer,
+                         files={"file": ("voice.wav", audio, "audio/wav")})["text"]
+
+    def evidence(self, path):
+        return None  # photos stay on the API server
+
+    def approvals(self, store):
+        return self._req("GET", "/admin/approvals", store=store, admin=True)
+
+    def decide(self, store, refund_id, decision, reviewer, note):
+        return self._req("POST", f"/admin/approvals/{refund_id}", store=store, admin=True,
+                         json={"decision": decision, "reviewer": reviewer, "note": note})
+
+    def tickets(self, store):
+        return self._req("GET", "/admin/tickets", store=store, admin=True)
+
+    def metrics(self, store):
+        return self._req("GET", "/admin/metrics", store=store, admin=True)
+
+    def graph(self, store):
+        return self._req("GET", "/admin/graph", store=store, admin=True)["mermaid"]
+
+    def reset(self, store):
+        self._req("POST", "/admin/reset-demo", store=store, admin=True)
+
+    def cod_queue(self, store):
+        return self._req("GET", f"/stores/{store}/cod-risk", admin=True)
+
+    def cod_message(self, store, risk, language):
+        return self._req("POST", f"/stores/{store}/cod-risk/{risk['order_id']}/message", admin=True,
+                         params={"language": language})["message"]
+
+    def insights(self, store):
+        return self._req("GET", f"/stores/{store}/insights", admin=True)
+
+    def listing_fix(self, store, product):
+        return self._req("POST", f"/stores/{store}/insights/listing-fix", admin=True, json=product)["text"]
+
+    def ask(self, store, question):
+        return self._req("POST", f"/stores/{store}/ask", admin=True, json={"question": question})
 
 
 def load_secrets_into_env() -> None:
