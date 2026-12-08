@@ -26,6 +26,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR))
 from supportpilot.accounts import PLANS, TRIAL_DAYS, LimitError  # noqa: E402
 from supportpilot.rto import whatsapp_link  # noqa: E402
+from supportpilot.shopify import ShopifyError  # noqa: E402
 
 st.set_page_config(page_title="SellerPilot · AI ops team for small sellers", page_icon="🛍️", layout="wide",
                    initial_sidebar_state="expanded")
@@ -100,6 +101,14 @@ h1, h2, h3 {letter-spacing: -0.015em;}
 .mode {display:inline-flex; align-items:center; gap:7px; font-size: 0.8rem; color:#CFE0DC; margin: 0 0 6px 0;}
 .mode i {width:8px; height:8px; border-radius:50%; display:inline-block;}
 .mode.live i {background:#4ADE80;} .mode.demo i {background:#F2B53A;}
+.live {display:flex; align-items:center; gap:8px; font-size:0.8rem; color:#CFE0DC; background:#14474C;
+  border:1px solid #23565A; border-radius:10px; padding:7px 10px; margin: 8px 0 0 0;}
+.live i {width:8px; height:8px; border-radius:50%; background:#4ADE80; box-shadow:0 0 0 0 rgba(74,222,128,.7);
+  animation: pulse 2s infinite;}
+.live.err i {background:#F87171; animation:none;}
+@keyframes pulse {0% {box-shadow:0 0 0 0 rgba(74,222,128,.6);} 70% {box-shadow:0 0 0 8px rgba(74,222,128,0);}
+  100% {box-shadow:0 0 0 0 rgba(74,222,128,0);}}
+@media (prefers-reduced-motion: reduce) {.live i {animation:none;}}
 .navlabel {font-size: 0.75rem; color:#8FB0AB; margin: 14px 0 2px 2px; font-weight: 600;}
 
 /* page header */
@@ -368,6 +377,32 @@ def current_user() -> dict | None:
         return backend.user(uid)
     except Exception:
         return None
+
+
+@st.fragment(run_every=30)
+def live_sync(store_id: str) -> None:
+    """Polls the store's live source (Shopify) every 30s; refreshes the page when new orders arrive."""
+    conn = backend.connection(store_id)
+    if not conn:
+        return
+    try:
+        rep = backend.sync(store_id) or {}
+    except ShopifyError as err:
+        st.markdown(f'<div class="live err"><i></i>Shopify: {esc(str(err))[:90]}</div>', unsafe_allow_html=True)
+        return
+    conn = backend.connection(store_id) or conn
+    when = conn.get("last_sync")
+    ago = ""
+    if when:
+        secs = int((datetime.now(ZoneInfo("UTC")) - datetime.fromisoformat(when.replace("Z", "+00:00"))).total_seconds())
+        ago = f"{secs}s ago" if secs < 90 else f"{secs // 60} min ago"
+    bad = conn.get("last_status") not in (None, "ok")
+    text = conn["last_status"] if bad else f"Live from Shopify, synced {ago}"
+    st.markdown(f'<div class="live {"err" if bad else ""}"><i></i>{esc(text)}</div>', unsafe_allow_html=True)
+    if rep.get("fetched"):
+        st.toast(f"{rep['fetched']} new or updated Shopify order{'s' if rep['fetched'] > 1 else ''}",
+                 icon=":material/shopping_bag:")
+        st.rerun(scope="app")
 
 
 def go(page: str, **extra) -> None:
@@ -872,7 +907,10 @@ def rules_editor(rules: dict, key: str) -> dict:
 def setup() -> None:
     header("Store setup", "Add your store in two minutes. Paste your return policy and upload your orders; the "
            "onboarding agent turns the policy into rules, and you check them before anything goes live.")
-    tab_new, tab_rules = st.tabs(["Add a new store", f"Rules for {names[store]}"])
+    tab_new, tab_live, tab_rules = st.tabs(["Add a new store", "Connect Shopify (live orders)",
+                                            f"Rules for {names[store]}"])
+    with tab_live:
+        connect_tab()
     with tab_rules:
         rules = backend.rules(store)
         edited = rules_editor(rules, f"edit_{store}")
@@ -901,7 +939,10 @@ def setup() -> None:
                                                      "grocery", "multi-category"])
         policy = st.text_area("Your return and refund policy (copy it from your website)", value=sample_policy,
                               height=200)
-        up = st.file_uploader("Your orders (CSV export)", type=["csv"],
+        source = st.radio("Where do your orders come from?", ["shopify", "csv"], horizontal=True,
+                          format_func=lambda x: "Shopify (live, recommended)" if x == "shopify" else
+                          "CSV file (or use the sample)")
+        up = None if source == "shopify" else st.file_uploader("Your orders (CSV export)", type=["csv"],
                               help="Required columns: order_id, customer_name, phone, product, amount. Optional: "
                                    "category, payment_method, status, order_date, delivered_date, city, address, "
                                    "pincode, return_reason")
@@ -914,7 +955,7 @@ def setup() -> None:
                        "Check and edit before going live.")
             final = rules_editor(proposed, "new")
             if st.button("Create store", type="primary", icon=":material/rocket_launch:"):
-                csv_text = up.getvalue().decode("utf-8-sig") if up else sample_csv
+                csv_text = "" if source == "shopify" else (up.getvalue().decode("utf-8-sig") if up else sample_csv)
                 try:
                     sid = backend.create_store(name, category, policy, csv_text, final, user_id=user_id())
                 except LimitError as err:
@@ -924,10 +965,72 @@ def setup() -> None:
                     st.error(f"Couldn't create the store: {err}")
                 else:
                     st.session_state.pop("proposed", None)
-                    go("overview", switch_store=sid)
+                    go("setup" if source == "shopify" else "overview", switch_store=sid)
                     st.toast(f"{name} is live.")
                     st.rerun()
 
+
+
+SHOPIFY_STEPS = """
+1. Go to **dev.shopify.com/dashboard**, sign in, and create a free **development store** (Stores → Create store).
+2. In the same dashboard, click **Create app**. Under **Access**, pick the scopes **read_orders** and
+   **read_customers**, and in **Protected customer data** allow name, email, phone and address.
+3. **Release** the app version, then **Install** it on your development store.
+4. Open the app's **Settings** and copy the **Client ID** and **Client secret**.
+5. Paste them below with your store address (like `my-shop.myshopify.com`) and click **Connect**.
+6. Place a few test orders in your store (turn on **Cash on Delivery** under Settings → Payments → Manual payment
+   methods). They appear here within 30 seconds, already scored for COD risk.
+"""
+
+
+def connect_tab() -> None:
+    if backend.mode == "api":
+        st.caption("Live connections are set up in the all-in-one app.")
+        return
+    if store == DEMO:
+        st.info("The demo store uses sample data. Create your own store first, then connect it to Shopify here.",
+                icon=":material/storefront:")
+        return
+    conn = backend.connection(store)
+    if conn:
+        rep = conn.get("last_report") or {}
+        st.success(f"Connected to **{conn['shop']}**. New and updated orders sync every 30 seconds.",
+                   icon=":material/check_circle:")
+        strip([("Last sync", (conn.get("last_sync") or "-").replace("T", " ")[:16], "UTC"),
+               ("Orders in last sync", str(rep.get("fetched", 0)), "new or updated"),
+               ("COD orders to ship", str(rep.get("cod_to_ship", 0)), "scored for risk")])
+        a, b = st.columns(2)
+        if a.button("Sync now", icon=":material/sync:", type="primary"):
+            try:
+                r = backend.sync(store, force=True) or {}
+                st.toast(f"Synced {r.get('fetched', 0)} orders from Shopify.")
+            except ShopifyError as err:
+                st.error(str(err))
+            st.rerun()
+        if b.button("Disconnect", icon=":material/link_off:"):
+            backend.disconnect(store)
+            st.rerun()
+        return
+    with st.expander("How to get your Shopify Client ID and secret (5 minutes)", expanded=True,
+                     icon=":material/help:"):
+        st.markdown(SHOPIFY_STEPS)
+    with st.form("shopify"):
+        shop = st.text_input("Store address", placeholder="my-shop.myshopify.com")
+        cid = st.text_input("Client ID")
+        secret = st.text_input("Client secret", type="password",
+                               help="Stored encrypted. Only used to fetch a short-lived Shopify token.")
+        if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
+            try:
+                with st.spinner("Checking with Shopify and importing your orders..."):
+                    r = backend.connect_shopify(store, shop, cid, secret)
+            except ShopifyError as err:
+                st.error(str(err))
+            except Exception as err:
+                st.error(f"Couldn't reach Shopify ({type(err).__name__}). Check the address and try again.")
+            else:
+                st.success(f"Connected. Imported {r['fetched']} orders; {r['cod_to_ship']} COD orders are waiting "
+                           "to ship and have been scored.")
+                st.rerun()
 
 # ================================================================ how it works
 FLOW = """digraph G {
@@ -1088,8 +1191,11 @@ pages = {k: st.Page(fn, title=t, icon=i, default=k == "overview", **({} if k == 
          for k, (t, i, fn) in PAGES.items()}
 current = st.navigation(list(pages.values()), position="hidden")
 
+# The store picker is a widget; switching pages before it is drawn would drop its value, so keep a plain copy.
 if "_switch_store" in st.session_state:
-    st.session_state["store"] = st.session_state.pop("_switch_store")
+    st.session_state["store"] = st.session_state["active_store"] = st.session_state.pop("_switch_store")
+elif "store" in st.session_state:
+    st.session_state["active_store"] = st.session_state["store"]
 if "_goto" in st.session_state:
     st.switch_page(pages[st.session_state.pop("_goto")])
 
@@ -1110,8 +1216,11 @@ with st.sidebar:
     ids = [s["store_id"] for s in stores]
     names = {s["store_id"]: s["name"] for s in stores}
     if st.session_state.get("store") not in ids:
-        st.session_state["store"] = ids[0]
+        keep = st.session_state.get("active_store")
+        st.session_state["store"] = keep if keep in ids else ids[0]
     store = st.selectbox("Store", ids, format_func=names.get, key="store")
+    st.session_state["active_store"] = store
+    live_sync(store)
     if backend.mode != "api" and not me:
         st.button("Sign up free", icon=":material/person_add:", width="stretch", type="primary", on_click=go,
                   args=("account",), key="sb_signup")

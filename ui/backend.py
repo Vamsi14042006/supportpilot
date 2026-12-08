@@ -50,6 +50,19 @@ class LocalBackend:
     def can_access(self, store, user_id):
         return self.reg.can_access(store, user_id)
 
+    # ---- live data (Shopify)
+    def connection(self, store):
+        return self.reg.connection(store)
+
+    def connect_shopify(self, store, shop, client_id, client_secret):
+        return self.reg.connect_shopify(store, shop, client_id, client_secret)
+
+    def disconnect(self, store):
+        self.reg.disconnect(store)
+
+    def sync(self, store, force=False):
+        return self.reg.sync(store, force=force)
+
     # ---- accounts & plans
     def signup(self, email, name, password):
         user = self.accounts.signup(email, name, password)
@@ -195,7 +208,13 @@ class HttpBackend:
     def _no_accounts(self, *a, **k):
         raise NotImplementedError("Seller accounts are available when the app runs without API_URL.")
 
-    signup = login = user = start_trial = usage = _no_accounts
+    signup = login = user = start_trial = usage = connect_shopify = disconnect = _no_accounts
+
+    def connection(self, store):
+        return None
+
+    def sync(self, store, force=False):
+        return None
 
     def __init__(self, url: str, admin_key: str):
         self.url, self.admin_key = url.rstrip("/"), admin_key
