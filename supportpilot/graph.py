@@ -185,7 +185,11 @@ class SupportGraph:
 
     @node("policy_agent")
     def policy_agent_node(self, s: SupportState) -> dict:
-        res = self.policy_agent.run(s["customer_id"], s["message"], s.get("history", [])[:-1])
+        try:
+            res = self.policy_agent.run(s["customer_id"], s["message"], s.get("history", [])[:-1])
+        except Exception as err:  # LLM down / rate-limited / bad key: answer from the policies directly
+            with current_tracer().span("guardrail", "policy_agent_fallback", error=str(err)[:200]):
+                res = self._fallback_policy_answer(s["message"])
         refs = cited_refs(res.answer)
         citations = [c | {"cited": c["ref"] in refs} for c in res.citations]
         customer_specific = any(t != "search_policy" for t in res.tools_used)
@@ -218,6 +222,16 @@ class SupportGraph:
         return {"reply": reply, "history": [{"role": "assistant", "content": reply}]}
 
     # ------------------------------------------------------------------ helpers
+    def _fallback_policy_answer(self, question: str):
+        from .agents import PolicyAgentResult
+        from .guardrails import sanitize_document
+        from .llm import _extractive_answer
+
+        passages = self.kb.search(question, k=3)
+        citations = [{"ref": i, "source": p.source, "text": p.text} for i, p in enumerate(passages, 1)]
+        evidence = "\n".join(f"[{c['ref']}] {c['source']}\n{sanitize_document(c['text'])}" for c in citations)
+        return PolicyAgentResult(_extractive_answer(evidence, question), citations, ["search_policy"])
+
     def _facts(self, s: SupportState) -> dict[str, Any]:
         t = s.get("triage") or {}
         outcome = s.get("outcome") or ("greeting" if t.get("intent") == "greeting" else "unsupported")
