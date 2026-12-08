@@ -114,12 +114,13 @@ def assess_cod_order(db: Database, order: dict, pin_stats: dict | None = None) -
 def cod_queue(db: Database) -> list[dict]:
     """All COD orders waiting to ship, riskiest first."""
     stats = pincode_stats(db)
-    orders = db.query("SELECT o.*, c.name AS customer_name, c.city FROM orders o LEFT JOIN customers c USING "
+    orders = db.query("SELECT o.*, c.name AS customer_name, c.city, c.phone FROM orders o LEFT JOIN customers c USING "
                       "(customer_id) WHERE o.payment_method='COD' AND o.status IN ('placed','packed')")
     out = []
     for o in orders:
         r = assess_cod_order(db, o, stats)
-        out.append(r | {"customer_name": o.get("customer_name"), "city": o.get("city"), "status": o["status"]})
+        out.append(r | {"customer_name": o.get("customer_name"), "city": o.get("city"), "status": o["status"],
+                        "phone": o.get("phone")})
     return sorted(out, key=lambda r: -r["score"])
 
 
@@ -149,3 +150,16 @@ def confirmation_message(llm: BaseLLM, risk: dict, store_name: str, language: st
         msg += (f"\n\nनमस्ते {first}! {store_name} से ऑर्डर करने के लिए धन्यवाद। अपने कैश ऑन डिलीवरी ऑर्डर "
                 f"{risk['order_id']} (₹{risk['amount']:,}) की पुष्टि के लिए YES लिखें। UPI से अभी भुगतान करें और 5% छूट पाएं।")
     return msg
+
+
+def whatsapp_link(phone: str | None, text: str) -> str | None:
+    """Click-to-chat link that opens WhatsApp with the message ready to send (no Business API needed)."""
+    from urllib.parse import quote
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        digits = "91" + digits
+    if not 11 <= len(digits) <= 15:
+        return None
+    return f"https://wa.me/{digits}?text={quote(text)}"
