@@ -1,0 +1,64 @@
+order_id,customer_name,phone,city,address,pincode,product,category,amount,payment_method,status,order_date,delivered_date,return_reason
+KK-101,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Cotton Kurta,fashion,1200,COD,rto,2026-08-10,,
+KK-102,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Kalamkari Saree,fashion,3200,COD,rto,2026-08-12,,
+KK-103,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Cotton Kurta,fashion,1200,COD,delivered,2026-08-14,2026-08-19,size too small
+KK-104,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-08-16,2026-08-21,
+KK-105,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Herbal Face Pack,beauty,450,UPI,delivered,2026-08-18,2026-08-23,
+KK-106,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Brass Diya Set,home,1100,UPI,delivered,2026-08-20,2026-08-25,arrived dented
+KK-107,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Brass Diya Set,home,1100,UPI,delivered,2026-08-22,2026-08-27,arrived dented
+KK-108,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Kalamkari Saree,fashion,3200,UPI,delivered,2026-08-24,2026-08-29,
+KK-109,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Cotton Kurta,fashion,1200,COD,delivered,2026-08-26,2026-08-31,size too small
+KK-110,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Herbal Face Pack,beauty,450,COD,rto,2026-08-28,,
+KK-111,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-08-30,2026-09-04,
+KK-112,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-09-01,2026-09-06,
+KK-113,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Cotton Kurta,fashion,1200,UPI,delivered,2026-09-03,2026-09-08,
+KK-114,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Kalamkari Saree,fashion,3200,UPI,delivered,2026-09-05,2026-09-10,
+KK-115,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Herbal Face Pack,beauty,450,COD,delivered,2026-09-07,2026-09-12,
+KK-116,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Kalamkari Saree,fashion,3200,UPI,delivered,2026-09-09,2026-09-14,colour faded
+KK-117,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-09-11,2026-09-16,arrived damaged
+KK-118,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Herbal Face Pack,beauty,450,COD,delivered,2026-09-13,2026-09-18,
+KK-119,Kiran Kumar,+91 90000 55667,Warangal,"H.No 2-45, Hanamkonda",506001,Kalamkari Saree,fashion,3200,UPI,delivered,2026-09-15,2026-09-20,
+KK-120,Kiran Kumar,+91 90000 55667,Warangal,"H.No 2-45, Hanamkonda",506001,Herbal Face Pack,beauty,450,UPI,delivered,2026-09-17,2026-09-22,
+KK-121,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Herbal Face Pack,beauty,450,UPI,delivered,2026-09-19,2026-09-24,
+KK-122,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Brass Diya Set,home,1100,UPI,delivered,2026-09-21,2026-09-26,
+KK-123,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Herbal Face Pack,beauty,450,COD,delivered,2026-09-23,2026-09-28,
+KK-124,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-09-25,2026-09-30,
+KK-125,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Silk Dupatta,fashion,900,COD,rto,2026-09-27,,
+KK-126,Kiran Kumar,+91 90000 55667,Warangal,"H.No 2-45, Hanamkonda",506001,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-09-29,2026-10-04,
+KK-127,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-10-01,2026-10-06,arrived damaged
+KK-128,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Herbal Face Pack,beauty,450,UPI,delivered,2026-10-03,2026-10-08,
+KK-129,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Cotton Kurta,fashion,1200,COD,rto,2026-10-05,,
+KK-130,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Cotton Kurta,fashion,1200,COD,delivered,2026-10-07,2026-10-12,fits tight
+KK-131,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Cotton Kurta,fashion,1200,COD,delivered,2026-10-09,2026-10-14,
+KK-132,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Herbal Face Pack,beauty,450,UPI,delivered,2026-10-11,2026-10-16,
+KK-133,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Herbal Face Pack,beauty,450,UPI,delivered,2026-10-13,2026-10-18,
+KK-134,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-10-15,2026-10-20,
+KK-135,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Brass Diya Set,home,1100,COD,rto,2026-10-17,,
+KK-136,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-10-19,2026-10-24,hook broke
+KK-137,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Oxidised Jhumkas,jewellery,650,COD,rto,2026-10-21,,
+KK-138,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Kalamkari Saree,fashion,3200,COD,rto,2026-10-23,,
+KK-139,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Silk Dupatta,fashion,900,UPI,delivered,2026-10-25,2026-10-30,colour different
+KK-140,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-10-27,2026-11-01,
+KK-141,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Oxidised Jhumkas,jewellery,650,COD,delivered,2026-10-29,2026-11-03,
+KK-142,Kiran Kumar,+91 90000 55667,Warangal,"H.No 2-45, Hanamkonda",506001,Oxidised Jhumkas,jewellery,650,COD,rto,2026-10-31,,
+KK-143,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Herbal Face Pack,beauty,450,COD,delivered,2026-11-02,2026-11-07,
+KK-144,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Cotton Kurta,fashion,1200,UPI,delivered,2026-11-04,2026-11-09,size issue
+KK-145,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Cotton Kurta,fashion,1200,UPI,delivered,2026-11-06,2026-11-11,
+KK-146,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Silk Dupatta,fashion,900,UPI,delivered,2026-11-08,2026-11-13,
+KK-147,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Silk Dupatta,fashion,900,UPI,delivered,2026-11-10,2026-11-15,
+KK-148,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Cotton Kurta,fashion,1200,UPI,delivered,2026-11-12,2026-11-17,
+KK-149,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Herbal Face Pack,beauty,450,COD,delivered,2026-11-14,2026-11-19,
+KK-150,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Cotton Kurta,fashion,1200,UPI,delivered,2026-11-16,2026-11-21,
+KK-151,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Cotton Kurta,fashion,1200,UPI,delivered,2026-11-18,2026-11-23,
+KK-152,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Kalamkari Saree,fashion,3200,UPI,delivered,2026-11-20,2026-11-25,
+KK-153,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Herbal Face Pack,beauty,450,UPI,delivered,2026-11-22,2026-11-27,
+KK-154,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Oxidised Jhumkas,jewellery,650,UPI,delivered,2026-11-24,2026-11-29,
+KK-155,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Silk Dupatta,fashion,900,COD,rto,2026-11-26,,
+KK-156,Kiran Kumar,+91 90000 55667,Warangal,"H.No 2-45, Hanamkonda",506001,Cotton Kurta,fashion,1200,COD,delivered,2026-11-28,2026-12-03,
+KK-157,Anusha Varma,+91 90000 77889,Visakhapatnam,"Door 9, MVP Colony",530017,Kalamkari Saree,fashion,3200,COD,delivered,2026-11-30,2026-12-05,
+KK-158,Lakshmi Rao,+91 90000 12345,Vijayawada,"D.No 5-12, Patamata",520010,Herbal Face Pack,beauty,450,COD,delivered,2026-12-02,2026-12-07,
+KK-159,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Cotton Kurta,fashion,1200,COD,rto,2026-12-04,,
+KK-160,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Silk Dupatta,fashion,900,COD,delivered,2026-12-06,2026-12-11,
+KK-161,Suresh Babu,+91 90000 99999,Guntur,near bus stand,522001,Kalamkari Saree,fashion,3200,COD,placed,2026-12-08,,
+KK-162,Ravi Teja,+91 90000 33221,Nellore,near clock tower,524001,Oxidised Jhumkas,jewellery,650,COD,placed,2026-12-08,,
+KK-163,Padma Reddy,+91 90000 22334,Hyderabad,"Flat 12B, Ameerpet Towers",500016,Cotton Kurta,fashion,1200,COD,placed,2026-12-08,,
