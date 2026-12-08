@@ -88,7 +88,7 @@ def test_new_store_uses_its_own_rules_and_data(registry):
     # tenant isolation: the demo store's agent cannot see the new store's orders and vice versa
     demo = registry.service(DEMO_ID)
     assert demo.services.get_order(lak, "KK-101") is None and svc.services.get_order("C001", "ORD-1003") is None
-    assert {s["store_id"] for s in registry.list_stores()} == {DEMO_ID, sid}
+    assert {s["store_id"] for s in registry.list_stores(include_all=True)} == {DEMO_ID, sid}
 
 
 def test_store_creation_rejects_bad_input(registry):
