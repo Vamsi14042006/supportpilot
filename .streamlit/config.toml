@@ -1,10 +1,25 @@
 [theme]
 base = "light"
-primaryColor = "#4F46E5"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F5F6FB"
-textColor = "#111827"
-font = "sans serif"
+primaryColor = "#0B6E75"
+backgroundColor = "#F5F7F6"
+secondaryBackgroundColor = "#EAEFED"
+textColor = "#132A2C"
+linkColor = "#0B6E75"
+borderColor = "#DCE4E2"
+showWidgetBorder = true
+baseRadius = "10px"
+font = "Mukta:https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "Bricolage Grotesque:https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&display=swap, sans-serif"
+headingFontWeights = [750, 700, 650, 600, 600, 600]
+chartCategoricalColors = ["#008E99", "#C97A0A"]
+
+[theme.sidebar]
+backgroundColor = "#0B3438"
+secondaryBackgroundColor = "#14474C"
+textColor = "#E4EFEC"
+primaryColor = "#F2B53A"
+borderColor = "#23565A"
+linkColor = "#F2B53A"
 
 [server]
 headless = true
