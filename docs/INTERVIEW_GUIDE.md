@@ -6,14 +6,14 @@ Learn this project well enough to draw the architecture from memory and open any
 
 ## 1. 30-second pitch
 
-> "I built SupportPilot, an agentic AI customer-support system for an e-commerce store. It's a LangGraph workflow: an LLM triages each message into intent, order ID, sentiment and language as validated JSON. Order, refund and cancellation requests follow deterministic paths where refund eligibility is plain Python rules, because money decisions shouldn't be made by an LLM. Refunds above ₹1,000 go through a human-in-the-loop approval workflow using LangGraph interrupts and SQLite checkpoints, so the customer can keep chatting while a manager reviews. Policy questions go to a tool-using RAG agent over a Qdrant vector database with hybrid search and a semantic cache. Every reply passes an output check that blocks any rupee amount or ID that isn't in the facts. It has guardrails, authorization in code, an MCP server, a streaming FastAPI backend, a dashboard with KPIs like automation rate and cost, 54 tests and a 21-scenario evaluation that fails CI on any safety regression."
+> "I built SupportPilot, an agentic AI customer-support system for Indian e-commerce. Three things make it different: customers can **speak in Telugu, Hindi or Tamil** and get answers in their language, **damage claims are verified from photos** by a vision model, and an **explainable fraud-risk agent** sends suspicious refunds to a manager. It's a LangGraph workflow: an LLM triages each message into intent, order ID, sentiment and language as validated JSON. Order, refund and cancellation requests follow deterministic paths where refund eligibility is plain Python rules, because money decisions shouldn't be made by an LLM. Refunds above ₹1,000 go through a human-in-the-loop approval workflow using LangGraph interrupts and SQLite checkpoints, so the customer can keep chatting while a manager reviews. Policy questions go to a tool-using RAG agent over a Qdrant vector database with hybrid search and a semantic cache. Every reply passes an output check that blocks any rupee amount or ID that isn't in the facts. It has guardrails, authorization in code, an MCP server, a streaming FastAPI backend, a dashboard with KPIs like automation rate and cost, 63 tests and a 22-scenario evaluation that fails CI on any safety regression."
 
 ## 2. Resume bullets
 
 - Built an agentic customer-support platform using **LangGraph** (14-node state machine) that resolves order tracking, refunds, cancellations and policy questions end to end, with **human-in-the-loop approval** (interrupts + durable SQLite checkpoints) for refunds above a configurable limit.
 - Implemented **hybrid RAG** over policy documents with **Qdrant** + BM25 (Reciprocal Rank Fusion), metadata filtering and a **semantic cache** that serves repeated questions without an LLM call.
 - Designed LLM safety controls: validated **structured outputs** with self-repair, an **output grounding check** for monetary amounts and IDs, prompt-injection defence, PII redaction, and customer-scoped authorization preventing cross-account data access.
-- Exposed support tools through an **MCP server**; shipped a streaming **FastAPI** (SSE) backend with auth and rate limiting, a Streamlit agent dashboard, 54 automated tests, scenario-based agent evals and CI.
+- Exposed support tools through an **MCP server**; shipped a streaming **FastAPI** (SSE) backend with auth and rate limiting, a Streamlit agent dashboard, 63 automated tests, scenario-based agent evals and CI.
 
 ---
 
@@ -57,6 +57,13 @@ Learn this project well enough to draw the architecture from memory and open any
 11. **What about prompt injection?** Input patterns are blocked, retrieved text is wrapped in `<document>` tags as untrusted data, and the tools are least-privilege (the policy agent can't issue refunds at all). In production I'd add a classifier such as Llama Guard or Prompt Guard.
 12. **What if the LLM provider goes down?** Retries with exponential backoff; triage falls back to rules; the composer falls back to templates. The bot degrades instead of failing.
 13. **Structured outputs?** JSON mode plus Pydantic validation. On a validation error, the error message is sent back to the model for one repair attempt, then the rule-based fallback takes over.
+
+**The standout features**
+
+19a. **How does the fraud-risk agent work, and why not ML?** A transparent points score: refunds in the last 90 days, refund rate, damage claimed without a photo, photo showing no damage, photo not matching the product, high value, new account. Each point has a reason the manager sees. With no labelled fraud data, an explainable rule score is the honest starting point; once managers' approve/reject decisions accumulate, they become labels for a gradient-boosted model.
+19b. **Why doesn't high risk auto-reject?** False positives hurt honest customers. High risk only adds a human check, and the customer is told it's routine, never that they were flagged.
+19c. **Can a customer fool the photo check?** The photo is evidence, not the judge: verified damage lowers risk, a mismatch raises it, and if no vision model is available the claim goes to a human. A prompt inside the image is treated as image content. Next step: reverse-image search for stock photos and EXIF/date checks.
+19d. **How does voice work?** The browser records audio, Whisper (on Groq) transcribes it in any of ~100 languages, triage detects the language (including Telugu and Tamil script detection in code), the composer replies in the same language, and gTTS reads it aloud. Transcripts may have errors, so the triage prompt is told to expect them.
 
 **Evaluation and operations**
 
