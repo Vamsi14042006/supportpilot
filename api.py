@@ -5,12 +5,13 @@ Auth is simplified for the demo: customers send `X-Customer-Id`, support staff s
 """
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
 from collections import defaultdict, deque
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -69,6 +70,16 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     thread_id: str | None = None
     include_trace: bool = False
+    image_base64: str | None = Field(None, description="Optional photo of the item (e.g. damage proof)")
+    image_mime: str = "image/jpeg"
+
+    def photo(self) -> bytes | None:
+        if not self.image_base64:
+            return None
+        data = base64.b64decode(self.image_base64, validate=True)
+        if len(data) > 8 * 1024 * 1024:
+            raise HTTPException(413, "Photo larger than 8 MB")
+        return data
 
 
 # ---------------- customer endpoints ----------------
@@ -82,7 +93,7 @@ def health():
 @app.post("/chat")
 def chat(req: ChatRequest, customer_id: str = Depends(customer_auth)):
     try:
-        result = get_service().chat(customer_id, req.message, req.thread_id)
+        result = get_service().chat(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
     except PermissionError as err:
         raise HTTPException(403, str(err))
     if not req.include_trace:
@@ -96,7 +107,7 @@ def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth)):
     """Server-Sent Events: one event per graph node, then the final reply."""
     svc = get_service()
     try:
-        events = svc.stream(customer_id, req.message, req.thread_id)
+        events = svc.stream(customer_id, req.message, req.thread_id, req.photo(), req.image_mime)
         first = next(events)  # surface auth errors before the stream starts
     except PermissionError as err:
         raise HTTPException(403, str(err))
@@ -108,6 +119,16 @@ def chat_stream(req: ChatRequest, customer_id: str = Depends(customer_auth)):
             yield f"data: {json.dumps(event, default=str)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/transcribe")
+async def transcribe(file: UploadFile = File(...), customer_id: str = Depends(customer_auth)):
+    """Speech -> text (Whisper). Works in Telugu, Hindi, Tamil, English and many more languages."""
+    audio = await file.read()
+    try:
+        return {"text": get_service().transcribe(audio, file.filename or "voice.wav")}
+    except NotImplementedError as err:
+        raise HTTPException(501, str(err))
 
 
 @app.get("/threads/{thread_id}")
