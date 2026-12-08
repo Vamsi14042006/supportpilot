@@ -72,6 +72,37 @@ class LocalBackend:
     def sync(self, store, force=False):
         return self.reg.sync(store, force=force)
 
+    # ---- copilot & automations
+    def copilot(self, store, text):
+        from supportpilot.copilot import run
+        return run(self.reg, store, text)
+
+    def copilot_execute(self, store, action):
+        from supportpilot.copilot import execute
+        return execute(self.reg, store, action)
+
+    def automations(self, store):
+        from supportpilot import automations
+        db = self.svc(store).db
+        return {"states": automations.states(db), "catalog": automations.AUTOMATIONS,
+                "outbox": automations.outbox(db), "activity": automations.activity(db)}
+
+    def set_automation(self, store, key, enabled):
+        from supportpilot import automations
+        automations.set_state(self.svc(store).db, key, enabled)
+        self.reg.persist()
+
+    def run_automations(self, store):
+        return self.reg.run_automations(store)
+
+    def mark_outbox(self, store, outbox_id, status):
+        from supportpilot import automations
+        automations.mark(self.svc(store).db, outbox_id, status)
+        self.reg.persist()
+
+    def carts(self, store):
+        return self.reg.carts(store)
+
     # ---- accounts & plans
     def signup(self, email, name, password):
         user = self.accounts.signup(email, name, password)
@@ -218,6 +249,7 @@ class HttpBackend:
         raise NotImplementedError("Seller accounts are available when the app runs without API_URL.")
 
     signup = login = user = start_trial = usage = connect_shopify = disconnect = tag_order = _no_accounts
+    copilot = copilot_execute = automations = set_automation = run_automations = mark_outbox = carts = _no_accounts
     show_demo = True
 
     def order_count(self, store):

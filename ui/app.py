@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import math
+import re
 from urllib.parse import quote
 
 import altair as alt
@@ -35,7 +36,7 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-4.0"
+APP_VERSION = "sellerpilot-4.1"
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
@@ -220,6 +221,24 @@ div[data-testid="stChatMessage"] {border-radius: 14px;}
 .check.done .t {color:#5E6F70; text-decoration: line-through;}
 .check .t {flex:1;}
 .checklist {background:#fff; border:1px solid #DCE4E2; border-radius:14px; margin: 0 0 18px 0;}
+/* WhatsApp phone preview: what the customer will actually see */
+.phone {width: 270px; max-width:100%; border-radius: 34px; border: 9px solid #101414; background:#101414;
+  box-shadow: 0 18px 40px rgba(11,52,56,.22); overflow:hidden; margin: 6px auto 10px auto;}
+.phone .pbar {background:#075E54; color:#fff; display:flex; align-items:center; gap:9px; padding: 12px 12px 10px;}
+.phone .pav {width:32px; height:32px; border-radius:50%; background:#F2B53A; color:#0B3438; display:flex;
+  align-items:center; justify-content:center; font: 800 15px 'Bricolage Grotesque', sans-serif;}
+.phone .pbar b {display:block; font-size:0.88rem; line-height:1.1;} .phone .pbar small {font-size:0.7rem; opacity:.8;}
+.phone .pchat {background:#ECE5DD; padding: 14px 10px 18px; min-height: 170px;}
+.phone .bubble {background:#fff; border-radius: 0 10px 10px 10px; padding: 8px 10px 16px; font-size:0.83rem;
+  color:#111B21; line-height:1.4; position:relative; max-width: 92%; white-space: pre-wrap; word-break: break-word;
+  box-shadow: 0 1px 1px rgba(0,0,0,.08);}
+.phone .bubble a {color:#027EB5;}
+.phone .bubble .tm {position:absolute; right:8px; bottom:3px; font-size:0.62rem; color:#667781;}
+.phone .to {font-size:0.72rem; color:#667781; text-align:center; margin-bottom:8px;}
+.ask {background:#0B3438; background-image: JAALI; border-radius:18px; padding:20px 24px; color:#fff; margin:0 0 16px 0;}
+.ask h1 {color:#fff; font-size:2rem; margin:0;} .ask p {color:#C3D9D5; margin:6px 0 0 0;}
+.feed {font-size:0.88rem; color:#3A4A4C; padding:7px 0; border-bottom:1px solid #E7EDEB;}
+.feed small {color:#7D8C8D; display:block;}
 .ringwrap {flex:none; text-align:center; width:78px;}
 .ringwrap span {display:block; font-size:0.72rem; font-weight:600; margin-top:-2px;}
 </style>
@@ -336,6 +355,16 @@ def refusal_map(cities: list[dict]) -> None:
                              initial_view_state=pdk.ViewState(latitude=22.5, longitude=80.5, zoom=3.6),
                              tooltip={"text": "{city}: {rate} of {orders} COD orders refused"}),
                     height=360)
+
+
+def phone(store_name: str, customer: str, message: str, phone_no: str = "") -> str:
+    """HTML mock of the customer's WhatsApp screen."""
+    body = re.sub(r"(https?://[^\s<]+)", r"<a>\1</a>", esc(message))
+    initial = esc((store_name or "S")[:1].upper())
+    return (f'<div class="phone"><div class="pbar"><div class="pav">{initial}</div><div><b>{esc(store_name)}</b>'
+            f'<small>business account</small></div></div><div class="pchat"><div class="to">To '
+            f'{esc(customer or "customer")}{" · " + esc(phone_no) if phone_no else ""}</div><div class="bubble">'
+            f'{body}<span class="tm">now ✓✓</span></div></div></div>')
 
 
 def section(title: str, sub: str = "") -> None:
@@ -749,7 +778,8 @@ def cod_risk() -> None:
                 st.session_state[f"msgtxt_{store}_{o['order_id']}"] = backend.cod_message(store, o, lang)
             txt = st.session_state.get(f"msgtxt_{store}_{o['order_id']}")
             if txt:
-                st.code(txt, language=None, wrap_lines=True)
+                st.markdown(phone(names[store], o.get("customer_name"), txt, o.get("phone") or ""),
+                            unsafe_allow_html=True)
                 link = whatsapp_link(o.get("phone"), txt)
                 if link:
                     st.link_button("Send on WhatsApp", link, icon=":material/send:", type="primary")
@@ -1228,6 +1258,135 @@ def account() -> None:
         st.rerun()
 
 
+
+# ================================================================ copilot (talk to your store)
+SUGGESTIONS = ["What needs my attention today?", "Which COD orders are risky? Tag them in Shopify",
+               "Recover abandoned carts on WhatsApp", "Why are products being returned?",
+               "Turn on automatic WhatsApp confirmations", "What is my revenue by month?"]
+
+
+def ask_copilot(text: str) -> None:
+    with st.spinner("Working on it..."):
+        out = backend.copilot(store, text)
+    st.session_state["copilot"][store].append({"q": text, "out": out, "done": {}})
+
+
+def copilot() -> None:
+    if not require_store("Ask SellerPilot"):
+        return
+    st.markdown('<div class="ask"><h1>Ask SellerPilot</h1><p>Speak or type. I answer from your live store data and '
+                'take actions, like tagging orders in Shopify or preparing WhatsApp messages, once you confirm.'
+                '</p></div>', unsafe_allow_html=True)
+    hist = st.session_state.setdefault("copilot", {}).setdefault(store, [])
+    if not hist:
+        pick = st.pills("Try", SUGGESTIONS, key=f"cp_pick_{store}", label_visibility="collapsed")
+        if pick:
+            ask_copilot(pick)
+            st.rerun()
+    for i, turn in enumerate(hist):
+        with st.chat_message("user", avatar="🧑🏽‍💼"):
+            st.markdown(turn["q"])
+        with st.chat_message("assistant", avatar="🛍️"):
+            out = turn["out"]
+            st.markdown(out["answer"])
+            if out.get("table"):
+                st.dataframe(pd.DataFrame(out["table"]), hide_index=True, width="stretch")
+            if out.get("previews"):
+                cols = st.columns(min(2, len(out["previews"])))
+                for col, pv in zip(cols, out["previews"]):
+                    col.markdown(phone(names[store], pv["customer"], pv["message"], pv["phone"]),
+                                 unsafe_allow_html=True)
+            for j, act in enumerate(out.get("actions") or []):
+                done = turn.setdefault("done", {}).get(str(j))
+                if done:
+                    if act["kind"] == "listing_fix":
+                        st.code(done, language=None, wrap_lines=True)
+                    else:
+                        st.success(done, icon=":material/check_circle:")
+                elif st.button(act["label"], key=f"cp_{store}_{i}_{j}", type="primary" if j == 0 else "secondary",
+                               icon=":material/bolt:"):
+                    try:
+                        turn["done"][str(j)] = backend.copilot_execute(store, act)
+                    except Exception as err:  # noqa: BLE001
+                        turn["done"][str(j)] = f"Couldn't do that: {err}"
+                    st.rerun()
+            if out.get("sql"):
+                with st.expander("The query I ran (read-only)"):
+                    st.code(out["sql"], language="sql")
+            st.caption(f"Understood by {'AI' if out.get('planned_by') == 'ai' else 'rules (basic mode)'}.")
+    entry = st.chat_input("Ask or tell SellerPilot what to do", accept_audio=True)
+    if entry:
+        text = (entry.text or "").strip()
+        if getattr(entry, "audio", None) is not None:
+            try:
+                with st.spinner("Listening..."):
+                    text = f"{text} {backend.transcribe(store, None, entry.audio.getvalue())}".strip()
+            except NotImplementedError:
+                st.warning("Voice needs the AI key (LLM_API_KEY). Type your request instead.")
+            except Exception as err:  # noqa: BLE001
+                st.warning(f"Couldn't understand the recording ({type(err).__name__}).")
+        if text:
+            ask_copilot(text)
+            st.rerun()
+
+
+# ================================================================ automations
+def automations_page() -> None:
+    if not require_store("Automations"):
+        return
+    header("Automations", "Switch these on once. They run every time new orders arrive from Shopify, and everything "
+           "they do is logged below.")
+    data = backend.automations(store)
+    conn = backend.connection(store)
+    on = sum(data["states"].values())
+    strip([("Automations on", f"{on} of {len(data['states'])}", "run on every sync", "good" if on else ""),
+           ("Messages ready", str(len(data["outbox"])), "waiting for you to send"),
+           ("Shopify", "Connected" if conn else "Not connected", conn["shop"] if conn else "connect in Store setup",
+            "good" if conn else "risk")])
+    for key, (title, desc) in data["catalog"].items():
+        with st.container(border=True):
+            a, b = st.columns([5, 1], vertical_alignment="center")
+            a.markdown(f"**{title}**")
+            a.caption(desc)
+            new = b.toggle("On", value=data["states"][key], key=f"auto_{store}_{key}", label_visibility="collapsed")
+            if new != data["states"][key]:
+                backend.set_automation(store, key, new)
+                st.toast(f"{'Turned on' if new else 'Turned off'}: {title}")
+                st.rerun()
+    if on and st.button("Run now", icon=":material/play_arrow:"):
+        done = backend.run_automations(store)
+        st.toast(f"{len(done)} thing{'s' if len(done) != 1 else ''} done" if done else "Nothing new to do.")
+        st.rerun()
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        section(f"Outbox ({len(data['outbox'])})", "WhatsApp messages ready to go. One tap opens WhatsApp with the "
+                "message filled in.")
+        if not data["outbox"]:
+            st.caption("Nothing waiting. Prepared messages appear here.")
+        for m in data["outbox"][:12]:
+            with st.container(border=True):
+                c1, c2 = st.columns([3, 2], vertical_alignment="center")
+                c1.markdown(phone(names[store], m["customer"], m["message"], m["phone"]), unsafe_allow_html=True)
+                kind = {"cod_confirm": "COD confirmation", "cart": "Cart recovery"}.get(m["kind"], m["kind"])
+                c2.markdown(f"**{kind}**")
+                c2.caption(str(m["created_at"])[:16].replace("T", " "))
+                link = whatsapp_link(m["phone"], m["message"])
+                if link:
+                    c2.link_button("Send on WhatsApp", link, type="primary", icon=":material/send:", width="stretch")
+                if c2.button("Mark as sent", key=f"sent_{m['id']}", width="stretch"):
+                    backend.mark_outbox(store, m["id"], "sent")
+                    st.rerun()
+                if c2.button("Discard", key=f"drop_{m['id']}", width="stretch"):
+                    backend.mark_outbox(store, m["id"], "discarded")
+                    st.rerun()
+    with right:
+        section("Activity", "What your AI team did, newest first")
+        if not data["activity"]:
+            st.caption("No activity yet.")
+        for a in data["activity"][:25]:
+            st.markdown(f'<div class="feed">{esc(a["text"])}<small>{esc(str(a["created_at"])[:16])} UTC</small></div>',
+                        unsafe_allow_html=True)
+
 # ================================================================ landing (visitors)
 FEATURES = [
     ("📦", "COD risk, before you ship", "Every cash-on-delivery order is scored from your own history: pincode, "
@@ -1305,6 +1464,8 @@ visitor = backend.mode != "api" and not user_id() and not backend.show_demo
 PAGES = {
     "home": ("Home", ":material/home:", landing),
     "overview": ("Overview", ":material/space_dashboard:", overview),
+    "copilot": ("Ask SellerPilot", ":material/graphic_eq:", copilot),
+    "automations": ("Automations", ":material/bolt:", automations_page),
     "support": ("Customer support", ":material/forum:", support),
     "cod": ("COD risk", ":material/local_shipping:", cod_risk),
     "returns": ("Return insights", ":material/assignment_return:", return_insights),
@@ -1353,7 +1514,7 @@ with st.sidebar:
         groups = (("", ["home", "account", "how"]),)
     else:
         st.button("Add a store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
-        groups = (("Today", ["overview"]), ("Your AI team", ["support", "cod", "returns", "ask"]),
+        groups = (("Today", ["overview"]), ("Your AI team", ["copilot", "automations", "cod", "returns", "support", "ask"]),
                   ("Your desk", ["approvals", "setup", "account"]), ("About", ["how"]))
     for label, keys in groups:
         if label:
