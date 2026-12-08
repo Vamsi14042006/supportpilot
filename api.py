@@ -197,6 +197,12 @@ def ask(sid: str, body: Question):
     return out | {"rows": [list(r) for r in out["rows"]]}
 
 
+@app.get("/stores/{sid}/trends", dependencies=[Depends(admin_auth)])
+def trends(sid: str):
+    from supportpilot.analyst import trends as store_trends
+    return store_trends(_svc(sid).db)
+
+
 def _svc(sid: str) -> SupportService:
     if registry().get(sid) is None:
         _404()
