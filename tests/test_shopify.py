@@ -30,7 +30,7 @@ def order(name, gateway="Cash on Delivery (COD)", status=None, created="2026-12-
 
 class FakeShopify:
     def __init__(self):
-        self.orders, self.queries, self.token_calls = [], [], 0
+        self.orders, self.queries, self.token_calls, self.carts = [], [], 0, []
         self.secret = "shpss_good"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -46,6 +46,8 @@ class FakeShopify:
             if "tagsAdd" in body["query"]:
                 self.tagged = (body["variables"]["id"], body["variables"]["tags"])
                 return httpx.Response(200, json={"data": {"tagsAdd": {"userErrors": []}}})
+            if "abandonedCheckouts" in body["query"]:
+                return httpx.Response(200, json={"data": {"abandonedCheckouts": {"nodes": self.carts}}})
             if "query Find" in body["query"]:
                 name = body["variables"]["q"].removeprefix("name:")
                 hit = [{"id": f"gid://shopify/Order/{name[1:]}", "name": name, "tags": ["vip"]}
@@ -75,6 +77,10 @@ def test_shop_address_and_mapping():
     assert r["payment_method"] == "COD" and r["status"] == "placed" and r["amount"] == 2499.0
     assert map_order(order("#1002", "shopify_payments", status="DELIVERED"))["status"] == "delivered"
     assert map_order(order("#1003", tags=["RTO"]))["status"] == "rto"
+    assert map_order(order("#1006", "manual"))["payment_method"] == "COD"            # admin order, payment pending
+    assert map_order(order("#1007", "bogus", tags=["COD"]))["payment_method"] == "COD"
+    paid = order("#1008", "manual"); paid["displayFinancialStatus"] = "PAID"
+    assert map_order(paid)["payment_method"] == "Prepaid"
     assert map_order(order("#1004", cancelled="2026-12-07T11:00:00Z"))["status"] == "cancelled"
     assert map_order(order("#1005", status="DELIVERED", refund="Size too small"))["return_reason"] == "Size too small"
 
