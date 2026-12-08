@@ -43,6 +43,14 @@ class FakeShopify:
         if request.url.path.endswith("/graphql.json"):
             assert request.headers["X-Shopify-Access-Token"] == "tok_123"
             body = json.loads(request.content)
+            if "tagsAdd" in body["query"]:
+                self.tagged = (body["variables"]["id"], body["variables"]["tags"])
+                return httpx.Response(200, json={"data": {"tagsAdd": {"userErrors": []}}})
+            if "query Find" in body["query"]:
+                name = body["variables"]["q"].removeprefix("name:")
+                hit = [{"id": f"gid://shopify/Order/{name[1:]}", "name": name, "tags": ["vip"]}
+                       for o in self.orders if o["name"] == name]
+                return httpx.Response(200, json={"data": {"orders": {"nodes": hit}}})
             self.queries.append(body["variables"]["query"])
             return httpx.Response(200, json={"data": {"orders": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                                                   "nodes": self.orders}}})
@@ -130,3 +138,19 @@ def test_client_token_flow():
     fake = FakeShopify()
     c = ShopifyClient("x-shop", "id", "shpss_good", http=httpx.Client(transport=httpx.MockTransport(fake)))
     assert c.token() == "tok_123" and c.token() == "tok_123" and fake.token_calls == 1
+
+
+def test_write_back_tags_to_shopify(setup):
+    reg, sid, fake = setup
+    fake.orders = [order("#1001")]
+    reg.connect_shopify(sid, "live-shop", "client_abc", "shpss_good")
+    assert reg.tag_order(sid, "#1001", ["cod-verify"]) == ["cod-verify", "vip"]
+    assert fake.tagged == ("gid://shopify/Order/1001", ["cod-verify"])
+    with pytest.raises(ShopifyError, match="wasn't found"):
+        reg.tag_order(sid, "#9999", ["x"])
+
+
+def test_real_data_only_hides_sample_store(setup):
+    reg, sid, _ = setup
+    assert [s["store_id"] for s in reg.list_stores("u1", include_demo=False)] == [sid]
+    assert reg.list_stores(None, include_demo=False) == []
