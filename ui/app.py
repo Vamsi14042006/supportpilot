@@ -12,6 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import math
+from urllib.parse import quote
+
 import altair as alt
 import pandas as pd
 import streamlit as st
@@ -165,9 +168,42 @@ h1, h2, h3 {letter-spacing: -0.015em;}
 .agent b {font: 650 1.02rem 'Bricolage Grotesque', sans-serif;}
 .agent p {color:#5E6F70; font-size: 0.9rem; margin: 4px 0 0 0;}
 div[data-testid="stChatMessage"] {border-radius: 14px;}
+
+/* overview hero: peacock panel with a jaali (lattice screen) pattern */
+.hero {position:relative; overflow:hidden; border-radius:20px; padding:28px 32px; margin:0 0 22px 0; color:#FFFFFF;
+  background-color:#0B3438; background-image: JAALI; display:flex; gap:28px; align-items:flex-end;
+  justify-content:space-between; flex-wrap:wrap; animation: rise .55s cubic-bezier(.2,.7,.2,1) both;}
+.hero:after {content:''; position:absolute; inset:0; pointer-events:none;
+  background: radial-gradient(120% 140% at 100% 0%, rgba(242,181,58,.18), transparent 55%);}
+.hero > div {position:relative; z-index:1;}
+.hero h1 {color:#FFFFFF; font-size:2.35rem; line-height:1.1; margin:0; padding:0;}
+.hero p {color:#C3D9D5; margin:8px 0 0 0; font-size:1.02rem; max-width:52ch;}
+.hero .stake {text-align:right;}
+.hero .stake .k {color:#C3D9D5; font-size:0.9rem;}
+.hero .stake .n {font: 800 3rem/1 'Bricolage Grotesque', sans-serif; color:#F2B53A; margin:4px 0;}
+.hero .stake .s {color:#E4EFEC; font-size:0.9rem;}
+.hero .stake .s b {color:#7EE2B0;}
+@keyframes rise {from {opacity:0; transform: translateY(10px);} to {opacity:1; transform:none;}}
+@media (prefers-reduced-motion: reduce) {.hero {animation:none;}}
+@media (max-width: 760px) {.hero .stake {text-align:left;} .hero h1 {font-size:1.8rem;}}
+.strip .sp {margin-top:6px; height:30px;}
+.todo .ic {flex:none; width:38px; height:38px; border-radius:50%; background:#FDF3DC; display:flex;
+  align-items:center; justify-content:center; font-size:18px;}
+.ringwrap {flex:none; text-align:center; width:78px;}
+.ringwrap span {display:block; font-size:0.72rem; font-weight:600; margin-top:-2px;}
 </style>
 """
-st.markdown(CSS, unsafe_allow_html=True)
+def _jaali() -> str:
+    """A tileable lattice screen (jaali) as an inline SVG background."""
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48' viewBox='0 0 48 48'>"
+           "<g fill='none' stroke='#F2B53A' stroke-opacity='0.13' stroke-width='1.2'>"
+           "<circle cx='24' cy='24' r='11'/><path d='M24 4 L44 24 L24 44 L4 24 Z'/>"
+           "<circle cx='0' cy='0' r='11'/><circle cx='48' cy='0' r='11'/><circle cx='0' cy='48' r='11'/>"
+           "<circle cx='48' cy='48' r='11'/></g></svg>")
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+st.markdown(CSS.replace("JAALI", _jaali()), unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -189,10 +225,86 @@ def header(title: str, text: str = "") -> None:
 
 
 def strip(items: list[tuple]) -> None:
-    """items: (label, value, hint[, tone]) where tone is '', 'risk' or 'good'."""
+    """items: (label, value, hint[, tone[, sparkline_svg]]) where tone is '', 'risk' or 'good'."""
     cells = "".join(f'<div><div class="l">{esc(i[0])}</div><div class="v {i[3] if len(i) > 3 else ""}">'
-                    f'{esc(i[1])}</div><div class="h">{esc(i[2])}</div></div>' for i in items)
+                    f'{esc(i[1])}</div><div class="h">{esc(i[2])}</div>{i[4] if len(i) > 4 else ""}</div>'
+                    for i in items)
     st.markdown(f'<div class="strip">{cells}</div>', unsafe_allow_html=True)
+
+
+def spark(values: list, colour: str = PEACOCK, w: int = 140, h: int = 30) -> str:
+    """Inline sparkline: area + line + last point. Recessive, no axes; the tile's number carries the value."""
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2:
+        return ""
+    lo, hi = min(vals), max(vals)
+    rng = (hi - lo) or 1
+    pts = [(2 + i * (w - 6) / (len(vals) - 1), h - 3 - (v - lo) / rng * (h - 8)) for i, v in enumerate(vals)]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    area = f"M{pts[0][0]:.1f},{h} L" + " L".join(f"{x:.1f},{y:.1f}" for x, y in pts) + f" L{pts[-1][0]:.1f},{h} Z"
+    x, y = pts[-1]
+    return (f'<svg class="sp" viewBox="0 0 {w} {h}" width="100%" height="{h}" preserveAspectRatio="none" '
+            f'role="img" aria-label="trend over the last {len(vals)} months"><path d="{area}" fill="{colour}" '
+            f'fill-opacity="0.12"/><polyline points="{line}" fill="none" stroke="{colour}" stroke-width="2" '
+            f'stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="{colour}"/></svg>')
+
+
+RING = {"high": "#C8372D", "medium": "#C97A0A", "low": "#0E7A55"}
+
+
+def ring(score: int, level: str, label: str) -> str:
+    """Circular score gauge (0-100)."""
+    r, c = 27, 2 * math.pi * 27
+    col = RING.get(level, MUTED)
+    dash = c * max(0, min(100, score or 0)) / 100
+    return (f'<div class="ringwrap"><svg width="74" height="74" viewBox="0 0 74 74" role="img" '
+            f'aria-label="{esc(label)} {score} out of 100"><circle cx="37" cy="37" r="{r}" fill="none" '
+            f'stroke="#E7EDEB" stroke-width="7"/><circle cx="37" cy="37" r="{r}" fill="none" stroke="{col}" '
+            f'stroke-width="7" stroke-linecap="round" stroke-dasharray="{dash:.1f} {c:.1f}" '
+            f'transform="rotate(-90 37 37)"/><text x="37" y="43" text-anchor="middle" '
+            f'style="font: 750 19px Bricolage Grotesque, sans-serif" fill="{INK}">{score}</text></svg>'
+            f'<span style="color:{col}">{esc(label)}</span></div>')
+
+
+CITY_LATLON = {
+    "Patna": (25.59, 85.14), "Lucknow": (26.85, 80.95), "Guwahati": (26.14, 91.74), "Chennai": (13.08, 80.27),
+    "Bengaluru": (12.97, 77.59), "Bangalore": (12.97, 77.59), "Jaipur": (26.91, 75.79), "Hyderabad": (17.39, 78.49),
+    "Delhi": (28.61, 77.21), "New Delhi": (28.61, 77.21), "Mumbai": (19.08, 72.88), "Pune": (18.52, 73.86),
+    "Kolkata": (22.57, 88.36), "Ahmedabad": (23.02, 72.57), "Surat": (21.17, 72.83), "Indore": (22.72, 75.86),
+    "Bhopal": (23.26, 77.41), "Kochi": (9.93, 76.27), "Coimbatore": (11.02, 76.96), "Vijayawada": (16.51, 80.65),
+    "Visakhapatnam": (17.69, 83.22), "Nagpur": (21.15, 79.09), "Chandigarh": (30.73, 76.78), "Ranchi": (23.34, 85.31),
+    "Bhubaneswar": (20.30, 85.82), "Kanpur": (26.45, 80.33), "Varanasi": (25.32, 82.97), "Noida": (28.54, 77.39),
+    "Gurugram": (28.46, 77.03), "Thiruvananthapuram": (8.52, 76.94), "Mysuru": (12.30, 76.64), "Warangal": (17.97, 79.59),
+}
+
+
+def refusal_map(cities: list[dict]) -> None:
+    """India map: one circle per city, size = settled COD orders, colour = refusal rate."""
+    import pydeck as pdk
+    rows = []
+    for c in cities:
+        ll = CITY_LATLON.get((c["city"] or "").strip().title())
+        if not ll:
+            continue
+        rate = c["rto_rate"] or 0
+        t = min(1.0, rate / 0.6)  # peacock (low) -> marigold -> sindoor (high)
+        col = [int(0 + t * 200), int(142 - t * 87), int(153 - t * 108), 200]
+        rows.append({"city": c["city"], "lat": ll[0], "lon": ll[1], "rate": f"{rate:.0%}", "orders": c["orders"],
+                     "radius": 26000 + 4200 * c["orders"], "colour": col})
+    if not rows:
+        st.caption("Add city names to your orders to see them on the map.")
+        return
+    layer = pdk.Layer("ScatterplotLayer", rows, get_position="[lon, lat]", get_radius="radius",
+                      get_fill_color="colour", get_line_color=[255, 255, 255, 230], line_width_min_pixels=2,
+                      stroked=True, pickable=True)
+    labels = pdk.Layer("TextLayer", rows, get_position="[lon, lat]", get_text="rate", get_size=13,
+                       get_color=[19, 42, 44], get_pixel_offset=[0, -22], font_family="Mukta",
+                       font_weight=700)
+    st.pydeck_chart(pdk.Deck(layers=[layer, labels], map_style="light",
+                             initial_view_state=pdk.ViewState(latitude=22.5, longitude=80.5, zoom=3.6),
+                             tooltip={"text": "{city}: {rate} of {orders} COD orders refused"}),
+                    height=360)
 
 
 def section(title: str, sub: str = "") -> None:
@@ -291,7 +403,6 @@ live = health["llm_provider"] != "mock"
 def overview() -> None:
     hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greet = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
-    header(greet, f"Here's what your AI team found at <b>{esc(names[store])}</b> and what needs you today.")
     if store == DEMO and not user_id() and backend.mode != "api":
         a, b = st.columns([5, 1], vertical_alignment="center")
         a.info("You're exploring a demo store with sample data. Create a free account to add your own store.",
@@ -304,42 +415,53 @@ def overview() -> None:
     tickets = backend.tickets(store)
     high = [o for o in cod["orders"] if o["level"] == "high"]
     s = ins["summary"]
+    t = backend.trends(store)
+    k = t.get("kpis") or []
+    stake = sum(o["amount"] for o in high) + sum(p["amount"] for p in pending)
+    st.markdown(
+        f'<div class="hero"><div><h1>{greet}</h1><p>Here\'s what your AI team found at <b>{esc(names[store])}</b> '
+        f'and what needs you today.</p></div><div class="stake"><div class="k">Money waiting on your decisions</div>'
+        f'<div class="n">{inr(stake)}</div><div class="s">and <b>{inr(s["est_monthly_saving_inr"])}/month</b> in '
+        f'savings found</div></div></div>', unsafe_allow_html=True)
+    last_rev = k[-1]["revenue"] if k else None
     strip([
+        ("Revenue last month", inr(last_rev) if last_rev is not None else "-", "6-month trend", "",
+         spark([r["revenue"] for r in k])),
+        ("COD refusal rate", "-" if cod["cod_rto_rate"] is None else f"{cod['cod_rto_rate']:.0%}",
+         "-" if cod["prepaid_rto_rate"] is None else f"vs {cod['prepaid_rto_rate']:.0%} for prepaid", "",
+         spark([r["cod_rto_rate"] for r in k], MARIGOLD)),
+        ("Return rate", f"{s['return_rate']:.0%}", f"{inr(s['refunded_inr'])} refunded in 6 months", "",
+         spark([r["return_rate"] for r in k], MARIGOLD)),
         ("Risky COD orders", f"{len(high)} of {len(cod['orders'])}", f"{inr(sum(o['amount'] for o in high))} to confirm",
          "risk" if high else ""),
-        ("COD refusal rate", "-" if cod["cod_rto_rate"] is None else f"{cod['cod_rto_rate']:.0%}",
-         "-" if cod["prepaid_rto_rate"] is None else f"vs {cod['prepaid_rto_rate']:.0%} for prepaid"),
-        ("Return rate", f"{s['return_rate']:.0%}", f"{inr(s['refunded_inr'])} refunded in 6 months"),
-        ("Savings found", f"{inr(s['est_monthly_saving_inr'])}/mo", "by fixing top return causes", "good"),
     ])
 
     section("Needs you today")
     todo = []
     if high:
-        todo.append(("Confirm risky COD orders before they ship",
+        todo.append(("📦", "Confirm risky COD orders before they ship",
                      ", ".join(o["order_id"] for o in high[:4]) + (" and more" if len(high) > 4 else ""),
                      inr(sum(o["amount"] for o in high)), "cod"))
     if pending:
-        todo.append((f"Approve or reject {len(pending)} refund{'s' if len(pending) > 1 else ''}",
+        todo.append(("🧑‍💼", f"Approve or reject {len(pending)} refund{'s' if len(pending) > 1 else ''}",
                      "Above your auto-approve limit or flagged for fraud", inr(sum(p["amount"] for p in pending)),
                      "approvals"))
     top = next((p for p in ins["products"] if p["est_monthly_saving_inr"] and not p["low_sample"]), None)
     if top:
-        todo.append((f"Fix the listing for {top['product']}",
+        todo.append(("↩️", f"Fix the listing for {top['product']}",
                      f"{top['return_rate']:.0%} returned, mostly {top['top_theme'].lower()}",
                      f"save {inr(top['est_monthly_saving_inr'])}/mo", "returns"))
     if tickets:
-        todo.append((f"Reply to {len(tickets)} open ticket{'s' if len(tickets) > 1 else ''}",
+        todo.append(("🎫", f"Reply to {len(tickets)} open ticket{'s' if len(tickets) > 1 else ''}",
                      "Customers the AI handed over to you", "", "approvals"))
     if not todo:
         st.success("Nothing needs you right now.")
-    for i, (title, detail, amount, target) in enumerate(todo):
+    for i, (icon, title, detail, amount, target) in enumerate(todo):
         a, b = st.columns([6, 1], vertical_alignment="center")
-        a.markdown(f'<div class="todo"><div class="t">{esc(title)}<small>{esc(detail)}</small></div>'
+        a.markdown(f'<div class="todo"><div class="ic">{icon}</div><div class="t">{esc(title)}<small>{esc(detail)}</small></div>'
                    f'<div class="amt">{esc(amount)}</div></div>', unsafe_allow_html=True)
         b.button("Open", key=f"todo{i}", on_click=go, args=(target,), width="stretch")
 
-    t = backend.trends(store)
     left, right = st.columns(2, gap="large")
     with left:
         section("Orders per month", "COD against prepaid (UPI, cards, net banking), full months only")
@@ -531,14 +653,18 @@ def cod_risk() -> None:
     lang = b.segmented_control("Message language", ["english", "hindi"], default="english", key="cod_lang",
                                format_func=lambda x: "English" if x == "english" else "English + हिन्दी")
     show, lang = show or "all", lang or "english"
+    cities = backend.trends(store).get("cities") or []
+    if cities:
+        with st.expander("Map: where COD orders get refused", expanded=True, icon=":material/map:"):
+            refusal_map(cities)
+            st.caption("Bigger circle = more COD orders. Colour runs from teal (few refused) to red (most refused).")
     for o in q:
         if show != "all" and o["level"] != show:
             continue
         with st.container(border=True):
             reasons = "".join(f'<div class="reason">{esc(r)}</div>' for r in o["reasons"])
             st.markdown(
-                f'<div class="order"><div class="score {o["level"]}"><b>{o["score"]}</b><span>{o["level"].title()} risk'
-                f'</span></div><div class="body"><div class="row"><div><span class="oid">{esc(o["order_id"])}</span>'
+                f'<div class="order">{ring(o["score"], o["level"], o["level"].title() + " risk")}<div class="body"><div class="row"><div><span class="oid">{esc(o["order_id"])}</span>'
                 f'<div class="prod">{esc(o["product"])} for {esc(o.get("customer_name"))}, {esc(o.get("city"))}</div>'
                 f'<div class="meta">{esc(o.get("address"))} {esc(o.get("pincode"))}</div></div><div><div class="amt">'
                 f'{inr(o["amount"])}</div><div class="meta" style="text-align:right">likely loss {inr(o["expected_loss_inr"])}'
@@ -672,8 +798,7 @@ def approvals() -> None:
                 why = "Flagged by the fraud-risk agent" if level == "high" else "Above your auto-approve limit"
                 reasons = "".join(f'<div class="reason">{esc(x)}</div>' for x in r.get("risk_reasons") or [])
                 st.markdown(
-                    f'<div class="order"><div class="score {level}"><b>{r.get("risk_score") or 0}</b><span>Fraud risk'
-                    f'</span></div><div class="body"><div class="row"><div><span class="oid">{esc(r["order_id"])}</span>'
+                    f'<div class="order">{ring(r.get("risk_score") or 0, level, "Fraud risk")}<div class="body"><div class="row"><div><span class="oid">{esc(r["order_id"])}</span>'
                     f'<div class="prod">{esc(r["product"])} for {esc(r["customer_name"])}</div><div class="meta">'
                     f'{esc(why)}. Paid by {esc(r["payment_method"])}.</div></div><div class="amt">{inr(r["amount"])}'
                     f'</div></div><div class="meta" style="margin-top:6px">Reason given: “{esc(r["reason"])}”</div>'
