@@ -193,3 +193,37 @@ def sync_store(db, client: ShopifyClient, since: str | None) -> dict:
     report = db.upsert_orders(rows) if rows else {"orders": 0, "customers": 0, "returns": 0, "errors": []}
     cod_new = sum(1 for r in rows if r["payment_method"] == "COD" and r["status"] in ("placed", "packed"))
     return report | {"fetched": len(raw), "cod_to_ship": cod_new, "synced_at": started}
+
+
+ABANDONED_QUERY = """
+query Carts($query: String) {
+  abandonedCheckouts(first: 50, query: $query, reverse: true) {
+    nodes {
+      id name abandonedCheckoutUrl createdAt completedAt
+      totalPriceSet { shopMoney { amount } }
+      customer { displayName defaultPhoneNumber { phoneNumber } }
+      shippingAddress { name phone city }
+      lineItems(first: 5) { nodes { title quantity } }
+    }
+  }
+}"""
+
+
+def abandoned_checkouts(client: "ShopifyClient", days: int = 7) -> list[dict]:
+    """Open (not completed) abandoned checkouts from the last few days, with their recovery links."""
+    since = datetime.now(timezone.utc).timestamp() - days * 86400
+    q = "created_at:>'" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "'"
+    out = []
+    for c in client.graphql(ABANDONED_QUERY, {"query": q})["abandonedCheckouts"]["nodes"]:
+        if c.get("completedAt"):
+            continue
+        cust, ship = c.get("customer") or {}, c.get("shippingAddress") or {}
+        items = [f"{i['title']}" + (f" ×{i['quantity']}" if i.get("quantity", 1) > 1 else "")
+                 for i in (c.get("lineItems") or {}).get("nodes") or []]
+        out.append({"id": c["id"], "name": c.get("name") or c["id"].split("/")[-1], "url": c["abandonedCheckoutUrl"],
+                    "created": c["createdAt"], "items": items,
+                    "total": float(((c.get("totalPriceSet") or {}).get("shopMoney") or {}).get("amount") or 0),
+                    "customer_name": cust.get("displayName") or ship.get("name") or "there",
+                    "phone": ((cust.get("defaultPhoneNumber") or {}).get("phoneNumber") or ship.get("phone") or ""),
+                    "city": ship.get("city") or ""})
+    return out

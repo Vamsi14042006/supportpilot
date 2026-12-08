@@ -232,9 +232,27 @@ class StoreRegistry:
             return {"error": type(err).__name__}
         self.meta.execute("UPDATE connections SET last_sync=?, last_status='ok', last_report=? WHERE store_id=?",
                           (report["synced_at"], json.dumps(report), store_id))
-        if report["fetched"]:
+        report["automations"] = self.run_automations(store_id)
+        if report["fetched"] or report["automations"]:
             self.persist()
         return report
+
+    def carts(self, store_id: str) -> list[dict]:
+        """Open abandoned checkouts from Shopify (empty if the store isn't connected)."""
+        from .shopify import abandoned_checkouts
+        client = self._client(store_id)
+        return abandoned_checkouts(client) if client else []
+
+    def run_automations(self, store_id: str) -> list[str]:
+        from . import automations
+        on = automations.states(self.service(store_id).db)
+        if not any(on.values()):
+            return []
+        try:
+            carts = self.carts(store_id) if on["cart_recovery"] else None
+        except Exception:  # noqa: BLE001 - carts are best-effort; orders still get handled
+            carts = None
+        return automations.run(self, store_id, carts)
 
     def reset_demo(self) -> None:
         self.service(DEMO_ID).db.seed()
