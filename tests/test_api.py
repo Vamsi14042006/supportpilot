@@ -90,6 +90,8 @@ def test_seller_endpoints(client):
     ans = client.post(f"/stores/{sid}/ask", json={"question": "Which products are returned the most?"},
                       headers=ADMIN).json()
     assert ans["rows"]
+    tr = client.get(f"/stores/{sid}/trends", headers=ADMIN).json()
+    assert tr["monthly"] and "cities" in tr
     # customers are scoped to their store
     cust = client.get(f"/stores/{sid}/customers", headers=ADMIN).json()[0]["customer_id"]
     h = {"X-Customer-Id": cust, "X-Store-Id": sid}

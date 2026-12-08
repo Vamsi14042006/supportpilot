@@ -188,3 +188,17 @@ def test_ai_unsafe_sql_is_refused(demo_db):
 
     r = ask(EvilLLM(), demo_db, "give me all customer phone numbers")
     assert r["how"] == "blocked" and not r["rows"]
+
+
+def test_trends_full_months_and_city_rto(tmp_path):
+    from datetime import date
+    from supportpilot.analyst import trends
+    from supportpilot.llm import MockLLM
+    from supportpilot.stores import StoreRegistry
+    db = StoreRegistry(llm=MockLLM(), root=tmp_path, policies_dir="data/policies").service("shopverse").db
+    t = trends(db)
+    months = {r["month"] for r in t["monthly"]}
+    assert months and len(months) <= 6 and date.today().strftime("%Y-%m") not in months
+    assert {r["payment"] for r in t["monthly"]} <= {"COD", "Prepaid"}
+    assert t["cities"] and all(r["orders"] >= 5 for r in t["cities"])
+    assert t["cities"][0]["rto_rate"] >= t["cities"][-1]["rto_rate"]
