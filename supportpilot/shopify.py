@@ -141,7 +141,7 @@ class ShopifyClient:
             msg = str(body["errors"])
             if "access" in msg.lower() or "scope" in msg.lower():
                 raise ShopifyError("The app needs the read_orders, write_orders and read_customers access scopes "
-                                   "(and protected customer data access) in the Dev Dashboard.")
+                                   f"(and protected customer data access) in the Dev Dashboard. Shopify said: {msg[:300]}")
             raise ShopifyError(f"Shopify said: {msg[:200]}")
         return body["data"]
 
@@ -159,7 +159,7 @@ class ShopifyClient:
                 msg = str(body["errors"])
                 if "access" in msg.lower() or "scope" in msg.lower():
                     raise ShopifyError("The app needs the read_orders and read_customers access scopes (and "
-                                       "protected customer data access) in the Dev Dashboard.")
+                                       f"protected customer data access) in the Dev Dashboard. Shopify said: {msg[:300]}")
                 raise ShopifyError(f"Shopify said: {msg[:200]}")
             page = body["data"]["orders"]
             out.extend(page["nodes"])
