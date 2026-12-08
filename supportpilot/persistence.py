@@ -42,7 +42,13 @@ class Snapshotter:
     @classmethod
     def from_env(cls, root: str | Path) -> "Snapshotter | None":
         url = os.getenv("DATABASE_URL", "").strip()
-        return cls(url, root) if url else None
+        if not url:
+            return None
+        try:
+            return cls(url, root)
+        except Exception as err:  # noqa: BLE001 - a bad link must not take the whole app down
+            log.error("permanent storage disabled: %s", type(err).__name__)
+            return None
 
     # ---------------------------------------------------------------- plumbing
     def _connect(self):

@@ -38,7 +38,11 @@ class StoreRegistry:
         self.demo_policies = Path(policies_dir or self.cfg.policies_dir)
         self.snapshots = snapshots if snapshots is not None else Snapshotter.from_env(self.root)
         if self.snapshots:
-            self.snapshots.restore()  # free hosts wipe the disk on restart; bring every store back first
+            try:
+                self.snapshots.restore()  # free hosts wipe the disk on restart; bring every store back first
+            except Exception:  # noqa: BLE001
+                # never save over the good copy with an empty disk: run without permanent storage this time
+                self.snapshots = None
         self.meta = Database(self.root / "registry.db")
         self.meta.execute("CREATE TABLE IF NOT EXISTS stores (store_id TEXT PRIMARY KEY, name TEXT, category TEXT, "
                           "rules TEXT, is_demo INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
