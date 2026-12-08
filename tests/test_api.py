@@ -4,14 +4,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api
-from supportpilot.support import SupportService
+from supportpilot.llm import MockLLM
+from supportpilot.stores import StoreRegistry
 
 ADMIN = {"X-Admin-Key": "admin-demo-key"}
 
 
 @pytest.fixture()
-def client(monkeypatch):
-    monkeypatch.setattr(api, "_service", SupportService.create(in_memory=True))
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "_registry", StoreRegistry(llm=MockLLM(), root=tmp_path / "stores",
+                                                         policies_dir="data/policies"))
     monkeypatch.setattr(api, "limiter", api.RateLimiter(limit=50))
     monkeypatch.setattr(api.settings, "admin_api_key", "admin-demo-key")
     return TestClient(api.app)
@@ -66,3 +68,31 @@ def test_photo_and_voice_endpoints(client):
     assert r.status_code == 200 and r.json()["outcome"] == "refund_pending"
     v = client.post("/transcribe", files={"file": ("v.wav", b"RIFF", "audio/wav")}, headers={"X-Customer-Id": "C001"})
     assert v.status_code == 501  # demo mode has no speech-to-text
+
+
+def test_seller_endpoints(client):
+    from pathlib import Path
+    policy = Path("data/sample_store/policy.md").read_text()
+    csv = Path("data/sample_store/orders.csv").read_text()
+    assert client.post("/onboarding/extract-rules", json={"policy_text": policy},
+                       headers={"X-Admin-Key": "wrong"}).status_code == 403
+    r = client.post("/onboarding/extract-rules", json={"policy_text": policy}, headers=ADMIN).json()
+    assert r["rules"]["return_window_days"]["fashion"] == 15
+    sid = client.post("/stores", json={"name": "Kalamkari Kraft", "category": "fashion", "policy_text": policy,
+                                       "orders_csv": csv, "rules": r["rules"]}, headers=ADMIN).json()["store_id"]
+    assert {s["store_id"] for s in client.get("/stores").json()} >= {"shopverse", sid}
+    cod = client.get(f"/stores/{sid}/cod-risk", headers=ADMIN).json()
+    assert cod["orders"] and cod["orders"][0]["level"] == "high"
+    msg = client.post(f"/stores/{sid}/cod-risk/{cod['orders'][0]['order_id']}/message", headers=ADMIN).json()
+    assert cod["orders"][0]["order_id"] in msg["message"]
+    ins = client.get(f"/stores/{sid}/insights", headers=ADMIN).json()
+    assert ins["summary"]["returns"] > 0
+    ans = client.post(f"/stores/{sid}/ask", json={"question": "Which products are returned the most?"},
+                      headers=ADMIN).json()
+    assert ans["rows"]
+    # customers are scoped to their store
+    cust = client.get(f"/stores/{sid}/customers", headers=ADMIN).json()[0]["customer_id"]
+    h = {"X-Customer-Id": cust, "X-Store-Id": sid}
+    assert client.get("/me/orders", headers=h).status_code == 200
+    assert client.get("/me/orders", headers={"X-Customer-Id": cust}).status_code == 401  # not a demo customer
+    assert client.get("/me/orders", headers={"X-Customer-Id": cust, "X-Store-Id": "nope-1"}).status_code == 404

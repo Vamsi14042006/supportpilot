@@ -229,9 +229,10 @@ def test_metrics(svc):
 
 
 # ------------------------------------------------------------------ MCP server
-def test_mcp_server_tools(svc):
+def test_mcp_server_tools(tmp_path):
     import mcp_server
-    mcp_server._service = svc
+    from supportpilot.stores import StoreRegistry
+    mcp_server._registry = StoreRegistry(llm=MockLLM(), root=tmp_path, policies_dir="data/policies")
 
     async def run():
         names = [t.name for t in await mcp_server.mcp.list_tools()]
@@ -240,7 +241,8 @@ def test_mcp_server_tools(svc):
         return names, json.loads(res.content[0].text)
 
     names, result = asyncio.run(run())
-    assert {"search_policy", "get_order", "create_ticket"} <= set(names)
+    assert {"search_policy", "get_order", "create_ticket", "cod_risk_queue", "returns_insights",
+            "ask_business_question"} <= set(names)
     assert result["eligible"] and result["requires_approval"]
 
 
