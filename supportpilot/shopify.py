@@ -227,3 +227,90 @@ def abandoned_checkouts(client: "ShopifyClient", days: int = 7) -> list[dict]:
                     "phone": ((cust.get("defaultPhoneNumber") or {}).get("phoneNumber") or ship.get("phone") or ""),
                     "city": ship.get("city") or ""})
     return out
+
+
+# ---------------------------------------------------------------- one-click connect (OAuth authorization code grant)
+SCOPES = "read_orders,write_orders,read_customers"
+
+
+def authorize_url(shop: str, client_id: str, redirect_uri: str, state: str, scopes: str = SCOPES) -> str:
+    """Where the seller's browser goes to approve SellerPilot on their store."""
+    from urllib.parse import urlencode
+    q = urlencode({"client_id": client_id, "scope": scopes, "redirect_uri": redirect_uri, "state": state})
+    return f"https://{normalise_shop(shop)}/admin/oauth/authorize?{q}"
+
+
+def verify_callback(params: dict, client_secret: str) -> bool:
+    """Shopify signs the redirect; reject anything it didn't sign (or a shop address that isn't Shopify's)."""
+    import hashlib
+    import hmac as _hmac
+    given = str(params.get("hmac") or "")
+    shop = str(params.get("shop") or "")
+    if not given or not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com", shop):
+        return False
+    msg = "&".join(f"{k}={v}" for k, v in sorted((k, str(v)) for k, v in params.items() if k not in ("hmac", "signature")))
+    want = _hmac.new(client_secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return _hmac.compare_digest(want, given)
+
+
+def _token_response(r) -> dict:
+    if r.status_code in (400, 401, 403):
+        raise ShopifyError("Shopify didn't accept the approval. Please click Connect with Shopify again.")
+    r.raise_for_status()
+    b = r.json()
+    now = time.time()
+    return {"access_token": b["access_token"], "refresh_token": b.get("refresh_token"),
+            "expires_at": now + float(b["expires_in"]) if b.get("expires_in") else None,
+            "scope": b.get("scope", "")}
+
+
+def exchange_code(shop: str, client_id: str, client_secret: str, code: str, http: httpx.Client | None = None) -> dict:
+    """Swap the one-time code for an expiring offline token + refresh token (required for apps made after Dec 2026)."""
+    http = http or httpx.Client(timeout=20)
+    r = http.post(f"https://{normalise_shop(shop)}/admin/oauth/access_token",
+                  data={"client_id": client_id, "client_secret": client_secret, "code": code, "expiring": "1"})
+    return _token_response(r)
+
+
+class OAuthShopifyClient(ShopifyClient):
+    """Uses the seller-approved token and refreshes it by itself; `on_refresh` saves the new pair."""
+
+    def __init__(self, shop: str, client_id: str, client_secret: str, tokens: dict, on_refresh=None,
+                 http: httpx.Client | None = None):
+        super().__init__(shop, client_id, client_secret, http=http)
+        self.tokens, self.on_refresh = dict(tokens), on_refresh
+
+    def token(self) -> str:
+        with self._lock:
+            exp = self.tokens.get("expires_at")
+            if exp is None or time.time() < exp - 300:
+                return self.tokens["access_token"]
+            if not self.tokens.get("refresh_token"):
+                raise ShopifyError("Shopify access expired. Click Connect with Shopify again.")
+            r = self.http.post(f"https://{self.shop}/admin/oauth/access_token",
+                               data={"client_id": self.client_id, "client_secret": self.client_secret,
+                                     "grant_type": "refresh_token", "refresh_token": self.tokens["refresh_token"]})
+            if r.status_code in (400, 401, 403):
+                raise ShopifyError("Shopify access was removed (app uninstalled?). Click Connect with Shopify again.")
+            self.tokens = _token_response(r)
+            if self.on_refresh:
+                self.on_refresh(self.tokens)
+            return self.tokens["access_token"]
+
+
+SHOP_QUERY = """{ shop { name email currencyCode contactEmail
+  billingAddress { city province country }
+  shopPolicies { type body } } }"""
+
+
+def shop_profile(client: ShopifyClient) -> dict:
+    """Store name and refund policy, so the seller doesn't type them."""
+    try:
+        s = client.graphql(SHOP_QUERY, {})["shop"]
+    except ShopifyError:  # policies may need another scope: fall back to the basics
+        s = client.graphql("{ shop { name email currencyCode } }", {})["shop"]
+    pol = {p["type"]: re.sub(r"<[^>]+>", " ", p.get("body") or "") for p in s.get("shopPolicies") or []}
+    refund = re.sub(r"\s+", " ", pol.get("REFUND_POLICY", "")).strip()
+    return {"name": s.get("name") or client.shop.split(".")[0], "email": s.get("contactEmail") or s.get("email"),
+            "currency": s.get("currencyCode"), "refund_policy": refund,
+            "city": ((s.get("billingAddress") or {}).get("city") or "")}

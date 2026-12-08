@@ -33,6 +33,18 @@ from .support import SupportService
 DEMO_ID = "shopverse"
 
 
+DEFAULT_POLICY = ("Returns are accepted within 7 days of delivery for unused items with tags and original packaging. "
+                  "Damaged or wrong items must be reported within 48 hours with photos. Refunds go to the original "
+                  "payment method within 5-7 working days; Cash on Delivery orders are refunded by UPI or bank "
+                  "transfer. Orders can be cancelled until they are shipped. Innerwear, cosmetics and perishable "
+                  "items cannot be returned.")
+
+
+def shopify_app() -> tuple[str, str]:
+    """SellerPilot's own Shopify app (set once by the operator, never by sellers)."""
+    return os.getenv("SHOPIFY_CLIENT_ID", "").strip(), os.getenv("SHOPIFY_CLIENT_SECRET", "").strip()
+
+
 class StoreRegistry:
     def __init__(self, cfg: Settings | None = None, llm: BaseLLM | None = None, root: str | Path | None = None,
                  policies_dir: str | Path | None = None, snapshots: Snapshotter | None = None):
@@ -182,7 +194,14 @@ class StoreRegistry:
             if not row:
                 return None
             secret = self._fernet().decrypt(row["secret"].encode()).decode()
-            self._clients[store_id] = ShopifyClient(row["shop"], row["client_id"], secret, http=self._http)
+            if row["kind"] == "shopify_oauth":
+                from .shopify import OAuthShopifyClient
+                app_id, app_secret = shopify_app()
+                self._clients[store_id] = OAuthShopifyClient(
+                    row["shop"], app_id, app_secret, json.loads(secret), http=self._http,
+                    on_refresh=lambda t, sid=store_id: self._save_tokens(sid, t))
+            else:
+                self._clients[store_id] = ShopifyClient(row["shop"], row["client_id"], secret, http=self._http)
         return self._clients[store_id]
 
     _http = None  # tests inject an httpx client with a mock transport
@@ -197,6 +216,73 @@ class StoreRegistry:
                                                       self._fernet().encrypt(client_secret.encode()).decode()))
         self._clients[store_id] = client
         return self.sync(store_id, force=True)
+
+    # ---- one click: "Connect with Shopify"
+    def oauth_state(self, user_id: str, store_id: str | None = None) -> str:
+        """Signed, 15-minute ticket that brings the seller back to their account after Shopify's approval page."""
+        return self._fernet().encrypt(json.dumps({"u": user_id, "s": store_id,
+                                                  "n": secrets.token_hex(8)}).encode()).decode()
+
+    def read_state(self, state: str) -> dict:
+        from cryptography.fernet import InvalidToken
+        try:
+            return json.loads(self._fernet().decrypt(state.encode(), ttl=900))
+        except (InvalidToken, ValueError) as err:
+            raise PermissionError("This connect link expired. Click Connect with Shopify again.") from err
+
+    def _save_tokens(self, store_id: str, tokens: dict) -> None:
+        self.meta.execute("UPDATE connections SET secret=? WHERE store_id=?",
+                          (self._fernet().encrypt(json.dumps(tokens).encode()).decode(), store_id))
+        self.persist()
+
+    def finish_oauth(self, params: dict, owner_check=None) -> dict:
+        """Callback from Shopify: verify, swap the code for tokens, create the store if needed, turn on the
+        automations and import orders. Returns {user_id, store_id, name, sync}."""
+        from . import automations
+        from .shopify import OAuthShopifyClient, ShopifyError, exchange_code, shop_profile, verify_callback
+        app_id, app_secret = shopify_app()
+        if not app_id:
+            raise ShopifyError("Shopify connect isn't configured on this server.")
+        if not verify_callback(params, app_secret):
+            raise PermissionError("That didn't come from Shopify. Click Connect with Shopify again.")
+        st = self.read_state(str(params.get("state") or ""))
+        shop = str(params["shop"])
+        tokens = exchange_code(shop, app_id, app_secret, str(params["code"]), http=self._http)
+        client = OAuthShopifyClient(shop, app_id, app_secret, tokens, http=self._http)
+        sid = st.get("s")
+        if sid and not self.can_access(sid, st["u"]):
+            raise PermissionError("That store isn't yours.")
+        if not sid:  # same shop connected before by this seller? reuse it instead of a duplicate
+            row = self.meta.one("SELECT c.store_id FROM connections c JOIN stores s USING(store_id) "
+                                "WHERE c.shop=? AND s.owner_id=?", (client.shop, st["u"]))
+            sid = row["store_id"] if row else None
+        new = not sid
+        if new:
+            if owner_check:
+                owner_check(st["u"])
+            prof = shop_profile(client)
+            policy = prof["refund_policy"] if len(prof["refund_policy"]) >= 40 else DEFAULT_POLICY
+            from .onboarding import extract_rules
+            try:
+                rules, _ = extract_rules(self.llm, policy)
+            except Exception:  # noqa: BLE001
+                rules = StoreRules()
+            sid = self.create_store(prof["name"], policy, "", rules, "general", owner_id=st["u"])
+        self.meta.execute("INSERT OR REPLACE INTO connections (store_id, kind, shop, client_id, secret) VALUES "
+                          "(?, 'shopify_oauth', ?, ?, ?)", (sid, client.shop, app_id,
+                                                           self._fernet().encrypt(json.dumps(tokens).encode()).decode()))
+        client.on_refresh = lambda t, s=sid: self._save_tokens(s, t)
+        self._clients[sid] = client
+        if new:  # sellers shouldn't have to find switches: start with the useful automations on
+            db = self.service(sid).db
+            for key in automations.AUTOMATIONS:
+                automations.set_state(db, key, True)
+        try:
+            rep = self.sync(sid, force=True)
+        except ShopifyError as err:
+            rep = {"error": str(err)}
+        self.persist()
+        return {"user_id": st["u"], "store_id": sid, "name": self.get(sid)["name"], "new": new, "sync": rep}
 
     def tag_order(self, store_id: str, order_id: str, tags: list[str]) -> list[str]:
         from .shopify import ShopifyError, tag_order
