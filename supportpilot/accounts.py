@@ -73,6 +73,38 @@ class Accounts:
         if "failed_logins" not in cols:
             db.execute("ALTER TABLE users ADD COLUMN failed_logins INTEGER DEFAULT 0")
             db.execute("ALTER TABLE users ADD COLUMN locked_until REAL DEFAULT 0")
+        # remembered sign-ins: the browser keeps a random token; only its SHA-256 is stored here
+        db.execute("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT, "
+                   "expires_at REAL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+
+    # ---------------------------------------------------------------- remembered sign-ins
+    SESSION_DAYS = 30
+
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def new_session(self, user_id: str) -> str:
+        """A token for the seller's browser cookie (30 days). Returns the token; stores only its hash."""
+        import time
+        token = secrets.token_urlsafe(32)
+        self.db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
+        self.db.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)",
+                        (self._hash_token(token), user_id, time.time() + self.SESSION_DAYS * 86400))
+        return token
+
+    def session_user(self, token: str | None) -> dict | None:
+        import time
+        if not token or len(token) < 20:
+            return None
+        row = self.db.one("SELECT user_id, expires_at FROM sessions WHERE token_hash=?", (self._hash_token(token),))
+        if not row or row["expires_at"] < time.time():
+            return None
+        return self.get(row["user_id"])
+
+    def end_session(self, token: str | None) -> None:
+        if token:
+            self.db.execute("DELETE FROM sessions WHERE token_hash=?", (self._hash_token(token),))
 
     # ---------------------------------------------------------------- sign up / log in
     def signup(self, email: str, name: str, password: str) -> dict:

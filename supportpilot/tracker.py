@@ -201,6 +201,27 @@ def set_stage(db: Database, order_id: str, status: str, courier: str = "", track
     return get(db, order_id)
 
 
+def delete_order(db: Database, order_id: str) -> bool:
+    """Remove an order the seller added by mistake (test or duplicate), with its timeline. A customer who
+    isn't on any other order is removed too. Orders from a connected website come back on the next sync
+    only if the website still has them."""
+    ensure(db)
+    o = db.one("SELECT customer_id FROM orders WHERE order_id=?", (order_id,))
+    if o is None:
+        return False
+    with db.conn() as c:
+        c.execute("DELETE FROM order_events WHERE order_id=?", (order_id,))
+        c.execute("DELETE FROM refunds WHERE order_id=?", (order_id,))
+        c.execute("DELETE FROM orders WHERE order_id=?", (order_id,))
+        try:
+            c.execute("DELETE FROM outbox WHERE ref LIKE ?", (f"%:{order_id}",))
+        except Exception:  # noqa: BLE001 - outbox only exists once automations have run
+            pass
+        if not c.execute("SELECT 1 FROM orders WHERE customer_id=?", (o["customer_id"],)).fetchone():
+            c.execute("DELETE FROM customers WHERE customer_id=?", (o["customer_id"],))
+    return True
+
+
 def set_payment(db: Database, order_id: str, payment: str) -> dict:
     ensure(db)
     if payment not in PAYMENTS:
