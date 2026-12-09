@@ -660,6 +660,12 @@ def current_user() -> dict | None:
         return None
 
 
+def _short(msg: str, limit: int = 110) -> str:
+    """Shorten a message at a word boundary (before escaping, so an HTML entity is never cut in half)."""
+    msg = " ".join(str(msg).split())
+    return msg if len(msg) <= limit else msg[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
 @st.fragment(run_every=30)
 def live_sync(store_id: str) -> None:
     """Polls the store's live source (Shopify) every 30s; refreshes the page when new orders arrive."""
@@ -669,9 +675,7 @@ def live_sync(store_id: str) -> None:
     try:
         rep = backend.sync(store_id) or {}
     except ShopifyError as err:
-        msg = str(err)
-        msg = msg if len(msg) <= 110 else msg[:107].rsplit(" ", 1)[0] + "…"  # cut words, not HTML entities
-        st.markdown(f'<div class="live err"><i></i>{esc(msg)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="live err"><i></i>{esc(_short(str(err)))}</div>', unsafe_allow_html=True)
         return
     conn = backend.connection(store_id) or conn
     when = conn.get("last_sync")
@@ -681,7 +685,9 @@ def live_sync(store_id: str) -> None:
         ago = f"{secs}s ago" if secs < 90 else f"{secs // 60} min ago"
     bad = conn.get("last_status") not in (None, "ok")
     src = "your website" if conn.get("kind") == "woocommerce" else "Shopify"
-    text = conn["last_status"] if bad else f"Live from {src}, synced {ago}"
+    # the full reason is on Today and Store setup; the sidebar only needs a short line
+    text = f"Sync problem: {_short(conn['last_status'], 70)} (details on Today)" if bad else \
+        f"Live from {src}, synced {ago}"
     st.markdown(f'<div class="live {"err" if bad else ""}"><i></i>{esc(text)}</div>', unsafe_allow_html=True)
     if rep.get("fetched"):
         st.toast(f"{rep['fetched']} new or updated Shopify order{'s' if rep['fetched'] > 1 else ''}",
@@ -743,9 +749,17 @@ def store_state_panel(stt: dict) -> None:
             except ShopifyError as err:
                 st.session_state["_flash"] = ("warning", str(err))
             st.rerun()
-        b.caption("Your existing orders are safe. If Shopify removed access, reconnect below; nothing is imported "
-                  "twice.")
-        if backend.shopify_ready():
+        conn = backend.connection(store) or {}
+        woo = conn.get("kind") == "woocommerce"
+        can_reconnect = not woo and backend.shopify_ready()
+        b.caption(" ".join(filter(None, [
+            "Your existing orders are safe." if stt.get("orders") else "",
+            "If Shopify removed access, reconnect below; nothing is imported twice." if can_reconnect else
+            "To reconnect, open Store setup." if woo else "",
+            "Meanwhile you can still add orders from WhatsApp, Instagram or phone by hand."])))
+        st.button("Add an order by hand", icon=":material/add_circle:", on_click=go, args=("addorder",),
+                  key=f"err_add_{st.session_state.get('_page_key', 'x')}")
+        if can_reconnect:
             connect_box("ov_reconnect", store)
     elif state == "empty":
         st.success(f"**Connected to {stt['shop']}.** Your store has no orders yet. Place a test order in Shopify "
@@ -1598,7 +1612,9 @@ def connect_tab() -> None:
         else:
             st.success(f"Connected to **{conn['shop']}**. New and updated orders sync every 30 seconds.",
                        icon=":material/check_circle:")
-        strip([("Last successful sync", (conn.get("last_sync") or "never").replace("T", " ")[:16], "UTC"),
+        last = conn.get("last_sync")
+        strip([("Last successful sync", last.replace("T", " ")[:16] if last else "Never",
+                "UTC" if last else "no sync has worked yet"),
                ("Orders in last sync", str(rep.get("fetched", 0)), "new or updated"),
                ("COD orders to ship", str(rep.get("cod_to_ship", 0)), "scored for risk")])
         a, b = st.columns(2)
@@ -1914,10 +1930,13 @@ def automations_page() -> None:
     data = backend.automations(store)
     conn = backend.connection(store)
     on = sum(data["states"].values())
+    failing = bool(conn) and backend.store_status(store)["state"] == "error"
+    src = "Website" if conn and conn.get("kind") == "woocommerce" else "Shopify"
     strip([("Automations on", f"{on} of {len(data['states'])}", "run on every sync", "good" if on else ""),
            ("Messages ready", str(len(data["outbox"])), "waiting for you to send"),
-           ("Shopify", "Connected" if conn else "Not connected", conn["shop"] if conn else "connect in Store setup",
-            "good" if conn else "risk")])
+           (src, "Sync failing" if failing else "Connected" if conn else "Not connected",
+            (f"{conn['shop']}: see Today" if failing else conn["shop"]) if conn else "connect in Store setup",
+            "risk" if failing or not conn else "good")])
     trig = {"cod_tag_high": ("Every sync (30 s) finds a high-risk COD order", "Shopify connection", bool(conn)),
             "cod_whatsapp": ("Every sync finds a high or medium-risk COD order with a phone number", None, True),
             "cart_recovery": ("A Shopify checkout is abandoned for over 1 hour and has a phone number",
@@ -2386,25 +2405,30 @@ def add_order_page() -> None:
             else "Fill in the order.")
     for w in warn:
         st.warning(w, icon=":material/info:")
-    with st.form(f"ao_form_{v}"):
+    # Not an st.form: inside a form the total can't update until Save is pressed, so it showed ₹0 while the
+    # seller typed a price. Keys carry the draft number, so reading a new chat starts from fresh values.
+    with st.container(border=True):
+        k = f"ao_{v}_"
         a, b = st.columns(2)
-        name = a.text_input("Customer name", d.get("customer_name", ""))
-        phone = b.text_input("Phone (10 digits)", d.get("phone", ""))
-        addr = st.text_input("Delivery address", d.get("address", ""))
+        name = a.text_input("Customer name", d.get("customer_name", ""), key=k + "name")
+        phone = b.text_input("Phone (10 digits)", d.get("phone", ""), key=k + "phone")
+        addr = st.text_input("Delivery address", d.get("address", ""), key=k + "addr")
         a, b, c = st.columns(3)
-        city = a.text_input("City", d.get("city", ""))
-        pin = b.text_input("PIN code", d.get("pincode", ""))
+        city = a.text_input("City", d.get("city", ""), key=k + "city")
+        pin = b.text_input("PIN code", d.get("pincode", ""), key=k + "pin")
         chans = list(CHANNELS)
-        ch = c.selectbox("Came from", chans, index=chans.index(ch0) if ch0 in chans else 1, format_func=CHANNELS.get)
+        ch = c.selectbox("Came from", chans, index=chans.index(ch0) if ch0 in chans else 1, format_func=CHANNELS.get,
+                         key=k + "ch")
         a, b, c = st.columns([2, 1, 1])
-        product = a.text_input("What they ordered (with size/colour)", d.get("product", ""))
-        qty = b.number_input("Quantity", 1, 999, int(d.get("quantity") or 1))
-        price = c.number_input("Price each (₹)", 0, 10_000_000, int(d.get("unit_price") or 0), step=50)
+        product = a.text_input("What they ordered (with size/colour)", d.get("product", ""), key=k + "product")
+        qty = b.number_input("Quantity", 1, 999, int(d.get("quantity") or 1), key=k + "qty")
+        price = c.number_input("Price each (₹)", 0, 10_000_000, int(d.get("unit_price") or 0), step=50,
+                               key=k + "price")
         pays = ["upi_pending", "paid", "cod"]
         pay = st.radio("Payment", pays, index=pays.index(d.get("payment")) if d.get("payment") in pays else 0,
-                       format_func=PAYMENTS.get, horizontal=True)
+                       format_func=PAYMENTS.get, horizontal=True, key=k + "pay")
         st.markdown(f"**Total: {inr(qty * price)}**")
-        if st.form_submit_button("Save order", type="primary", icon=":material/check:"):
+        if st.button("Save order", type="primary", icon=":material/check:", key=k + "save"):
             try:
                 o = backend.add_order(store, {"customer_name": name, "phone": phone, "address": addr, "city": city,
                                               "pincode": pin, "product": product, "quantity": qty,
