@@ -22,6 +22,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backend import HttpBackend, LocalBackend, load_secrets_into_env  # noqa: E402
+from scene3d import parcel_scene  # noqa: E402
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR))
@@ -36,7 +37,7 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-4.2"
+APP_VERSION = "sellerpilot-4.3"
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
@@ -241,6 +242,19 @@ div[data-testid="stChatMessage"] {border-radius: 14px;}
 .feed small {color:#7D8C8D; display:block;}
 .ringwrap {flex:none; text-align:center; width:78px;}
 .ringwrap span {display:block; font-size:0.72rem; font-weight:600; margin-top:-2px;}
+/* depth: layered shadows and a gentle lift on hover (no motion for reduced-motion users) */
+.strip {box-shadow: 0 1px 2px rgba(11,52,56,.06), 0 8px 24px -12px rgba(11,52,56,.18);}
+.strip > div {transition: transform .25s ease, background .25s ease; border-radius: 12px;}
+.strip > div:hover {transform: perspective(700px) translateZ(14px) rotateX(3deg); background:#F7FBFA;}
+.agent {box-shadow: 0 1px 2px rgba(11,52,56,.05), 0 10px 26px -16px rgba(11,52,56,.25);
+        transition: transform .3s cubic-bezier(.2,.8,.2,1), box-shadow .3s;}
+.agent:hover {transform: perspective(800px) rotateX(4deg) rotateY(-3deg) translateY(-4px);
+        box-shadow: 0 2px 4px rgba(11,52,56,.06), 0 22px 40px -18px rgba(11,52,56,.35);}
+.agent .ico {box-shadow: inset 0 -3px 0 rgba(0,0,0,.08), 0 6px 14px -6px rgba(11,110,117,.45);}
+.hero {box-shadow: 0 24px 50px -28px rgba(7,35,38,.7);}
+.welcome {display:flex; gap:10px; flex-wrap:wrap; margin:-6px 0 16px 0;}
+.welcome span {background:#E3F1EF; color:#0B4F54; border-radius:999px; padding:4px 12px; font-size:.88rem;}
+@media (prefers-reduced-motion: reduce) {.strip > div:hover, .agent:hover {transform:none;}}
 </style>
 """
 def _jaali() -> str:
@@ -330,7 +344,7 @@ CITY_LATLON = {
 
 
 def refusal_map(cities: list[dict]) -> None:
-    """India map: one circle per city, size = settled COD orders, colour = refusal rate."""
+    """3D India map: one column per city, height = settled COD orders, colour = refusal rate."""
     import pydeck as pdk
     rows = []
     for c in cities:
@@ -345,16 +359,20 @@ def refusal_map(cities: list[dict]) -> None:
     if not rows:
         st.caption("Add city names to your orders to see them on the map.")
         return
-    layer = pdk.Layer("ScatterplotLayer", rows, get_position="[lon, lat]", get_radius="radius",
-                      get_fill_color="colour", get_line_color=[255, 255, 255, 230], line_width_min_pixels=2,
-                      stroked=True, pickable=True)
+    top = max(r["orders"] for r in rows) or 1
+    for r in rows:
+        r["elev"] = 60000 + 900000 * r["orders"] / top
+    layer = pdk.Layer("ColumnLayer", rows, get_position="[lon, lat]", get_elevation="elev", elevation_scale=1,
+                      radius=38000, disk_resolution=24, get_fill_color="colour", extruded=True, pickable=True,
+                      auto_highlight=True, material={"ambient": 0.55, "diffuse": 0.7, "shininess": 40})
     labels = pdk.Layer("TextLayer", rows, get_position="[lon, lat]", get_text="rate", get_size=13,
-                       get_color=[19, 42, 44], get_pixel_offset=[0, -22], font_family="Mukta",
-                       font_weight=700)
+                       get_color=[19, 42, 44], get_pixel_offset=[0, 16], font_family="Mukta", font_weight=700)
     st.pydeck_chart(pdk.Deck(layers=[layer, labels], map_style="light",
-                             initial_view_state=pdk.ViewState(latitude=22.5, longitude=80.5, zoom=3.6),
+                             initial_view_state=pdk.ViewState(latitude=20.5, longitude=80.5, zoom=3.7, pitch=48,
+                                                              bearing=-12),
                              tooltip={"text": "{city}: {rate} of {orders} COD orders refused"}),
-                    height=360)
+                    height=400)
+    st.caption("Drag to rotate (right-click or Ctrl + drag). Taller = more COD orders, redder = more refusals.")
 
 
 def phone(store_name: str, customer: str, message: str, phone_no: str = "") -> str:
@@ -527,6 +545,10 @@ def overview() -> None:
          "risk" if high else ""),
     ])
 
+    lv = {k: sum(o["level"] == k for o in cod["orders"]) for k in ("high", "medium", "low")}
+    if sum(lv.values()):
+        parcel_scene(lv, 250, f"{sum(lv.values())} COD orders waiting to ship",
+                     f"{lv['high']} to confirm first · {lv['medium']} to watch · {lv['low']} safe to ship")
     section("Needs you today")
     todo = []
     if high:
@@ -1435,12 +1457,16 @@ FEATURES = [
 
 
 def landing() -> None:
-    st.markdown(
-        '<div class="hero big"><div><h1>Stop paying shipping twice on COD orders.</h1><p class="lead">SellerPilot '
-        'is an AI operations team for Indian online sellers. It scores every COD order before it ships, answers '
-        'your customers, and finds why products come back, using your live Shopify orders.</p></div>'
-        '<div class="facts"><div><b>28–35%</b><span>of COD orders come back</span></div><div><b>4–8%</b>'
-        '<span>of prepaid orders do</span></div></div></div>', unsafe_allow_html=True)
+    left, right = st.columns([1, 1.05], gap="large", vertical_alignment="center")
+    left.markdown(
+        '<div class="hero big" style="margin:0"><div><h1>Stop paying shipping twice on COD orders.</h1>'
+        '<p class="lead">SellerPilot is an AI operations team for Indian online sellers. It scores every COD order '
+        'before it ships, answers your customers, and finds why products come back, using your live Shopify '
+        'orders.</p></div><div class="facts"><div><b>28–35%</b><span>of COD orders come back</span></div><div>'
+        '<b>4–8%</b><span>of prepaid orders do</span></div></div></div>', unsafe_allow_html=True)
+    with right:
+        parcel_scene(None, 330, "Every COD order, checked before it ships",
+                     "Risky ones are held for a WhatsApp confirmation.")
     a, b, _ = st.columns([1, 1, 3])
     a.button("Start free", type="primary", icon=":material/rocket_launch:", on_click=go, args=("account",),
              width="stretch", key="hero_start")
@@ -1451,8 +1477,8 @@ def landing() -> None:
         f'<div class="agent"><div class="ico">{i}</div><b>{esc(t)}</b><p>{esc(d)}</p></div>' for i, t, d in FEATURES)
         + "</div>", unsafe_allow_html=True)
     section("Up and running in three steps")
-    st.markdown('<div class="steps"><div><b>1</b><strong>Connect Shopify</strong><p class="meta">Paste your app '
-                'credentials. Orders sync every 30 seconds.</p></div><div><b>2</b><strong>Check your rules</strong>'
+    st.markdown('<div class="steps"><div><b>1</b><strong>Connect Shopify</strong><p class="meta">Type your store '
+                'address and click Connect. Orders sync every 30 seconds.</p></div><div><b>2</b><strong>Check your rules</strong>'
                 '<p class="meta">The AI reads your return policy and turns it into rules you approve.</p></div><div>'
                 '<b>3</b><strong>Act on what matters</strong><p class="meta">Confirm risky COD orders, approve big '
                 'refunds, fix the listings that cause returns.</p></div></div>', unsafe_allow_html=True)
