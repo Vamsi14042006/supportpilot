@@ -19,7 +19,7 @@ Small Indian sellers take orders on **WhatsApp, Instagram, phone calls and their
 - Built **SellerPilot**, a deployed multi-tenant AI platform that tracks orders from WhatsApp, Instagram and websites for small Indian sellers; LLM chat-to-order extraction (Pydantic-validated, hallucinated prices rejected, rule-based fallback) turns pasted WhatsApp chats into orders.
 - Designed LangGraph agents with human-in-the-loop approval for refunds, an explainable COD return-to-origin risk scorer, a returns root-cause analyst and a safe text-to-SQL analyst (read-only connection, SQLite authorizer, PII blocked).
 - Shipped one-click Shopify OAuth (HMAC-verified callbacks, signed state, expiring tokens with refresh, Fernet encryption), server-side tenant isolation, login lockout, and permanent storage (SQLite per tenant snapshotted to Neon Postgres).
-- 136 automated tests (fake Shopify, extraction cases, tenant isolation, approvals) and a 22-scenario agent eval in CI; Streamlit UI verified at desktop and phone widths.
+- 156 automated tests (fake Shopify and WooCommerce, extraction cases, tenant isolation, approvals) and a 22-scenario agent eval in CI; Streamlit UI verified at desktop and phone widths.
 
 ## 🎬 2-minute demo script
 1. **Add order:** press *Try an example* → *Read the message*: the WhatsApp chat becomes Meera's order (name, phone, address, 2 × kurta, UPI). Note the price came from an earlier order, not a guess. Save.
@@ -64,7 +64,7 @@ A 14-node **LangGraph** workflow: input guardrails → LLM triage (validated JSO
 | Fraud-risk agent | Refund history, refund rate, photo evidence, value; high risk → owner; customer hears "routine check" | `fraud.py` |
 | Reliability | Structured outputs with repair, rule-based fallbacks when the LLM fails, idempotent refunds/tickets, rate limiting | `llm.py`, `heuristics.py`, `services.py` |
 | Interfaces | Streamlit seller console, FastAPI (SSE streaming, per-store endpoints), MCP server (8 tools), CLI | `ui/`, `api.py`, `mcp_server.py`, `cli.py` |
-| Quality | 136 tests, 22-scenario agent eval (CI fails on safety regressions), GitHub Actions, Docker | `tests/`, `eval/` |
+| Quality | 156 tests, 22-scenario agent eval (CI fails on safety regressions), GitHub Actions, Docker | `tests/`, `eval/` |
 
 ---
 
@@ -75,6 +75,10 @@ A 14-node **LangGraph** workflow: input guardrails → LLM triage (validated JSO
 - **Ask SellerPilot (copilot):** speak (Whisper) or type requests like "tag all risky COD orders" or "recover abandoned carts". An LLM planner turns them into a validated intent (keyword router offline); read-only answers come straight from live data, and every write (Shopify tags, WhatsApp messages, automations, rules) is proposed as an action the seller confirms.
 - **Automations:** auto-tag high-risk COD orders in Shopify, prepare WhatsApp COD confirmations, and recover abandoned carts (Shopify `abandonedCheckouts` with recovery links), run on every sync, idempotent, with an outbox and activity log.
 - **One-click Shopify:** OAuth authorization-code grant with HMAC-verified callback, a signed 15-minute state ticket, and expiring offline tokens that refresh themselves (required for Shopify apps created after Dec 1, 2026). Tokens are encrypted at rest. New and updated orders sync every 30 seconds, incrementally (`updated_at` watermark), with no duplicate imports on reconnect. An advanced option still accepts your own app's Client ID and secret.
+- **WooCommerce websites:** connect with the site address and a read-only REST key (SellerPilot links straight to the *Add key* page in the seller's WordPress admin). Orders sync every 30 seconds (`modified_after` watermark); hosts that strip the Authorization header fall back to query-string auth; keys are checked before saving and stored encrypted.
+- **Order link and Order now button:** the seller saves items and prices once and gets a public link (and an HTML button for any website). Customers pick an item and send their details; the order lands in *To confirm*. Prices always come from the seller's list, the link carries an unguessable code the seller can turn off, and it's never active on the shared demo store.
+- **Many chats at once:** paste several customers' WhatsApp chats or upload *Export chat* files (.txt/.zip). SellerPilot splits them by customer, reads up to 30 in one go and shows one editable table to tick and save.
+- **Re-syncs keep the seller's work:** live imports update orders in place (SQLite upsert), so tracking links, notes and a stage the seller moved forward survive; cancelled or returned in the store always wins.
 - **Store status everywhere:** every store is *Live*, *Connected, no orders yet*, *Connecting*, *Sync problem*, *Not synced recently*, *Imported from CSV*, *Not connected* or *Sample data*. When Shopify blocks access, the seller sees Shopify's own reason (for example protected customer data, a missing scope or a removed app) and the recovery step. Existing orders are never lost.
 - **Home screen:** answers three questions up front: is my store connected, what needs me (risky COD orders, refunds to approve, tickets, sync problems), and what do I do now. Each item opens the right screen.
 - **COD review queue:** order, value, risk score with plain reasons, a note when missing pincode, address or buyer history limits the score, and the next step. Tagging in Shopify is shown as done only after Shopify confirms the write. WhatsApp drafts are saved once, labelled "not sent", and can be copied when there's no phone number. SellerPilot never sends messages itself.
@@ -104,7 +108,7 @@ python cli.py ask "What is my COD refusal rate by city?"
 python cli.py chat --customer C001                      # support agent in the terminal
 uvicorn api:app                                         # REST API → http://localhost:8000/docs
 python mcp_server.py                                    # MCP tools for Claude Desktop / Cursor
-pytest -q && python eval/run_eval.py                    # 136 tests + 22 agent scenarios
+pytest -q && python eval/run_eval.py                    # 156 tests + 22 agent scenarios
 ```
 
 **Your own data:** CSV columns `order_id, customer_name, phone, product, amount` (required) plus optional `category, payment_method, status, order_date, delivered_date, city, address, pincode, return_reason`. See `data/sample_store/orders.csv`.
