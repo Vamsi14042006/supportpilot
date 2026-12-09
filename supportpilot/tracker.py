@@ -282,14 +282,26 @@ def heuristic_draft(text: str) -> OrderDraft:
     pin = re.search(r"(?<!\d)([1-9]\d{5})(?!\d)", re.sub(r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}", "", t))
     addr = re.search(r"\b(?:address|addr|deliver to|ship to)\s*[:\-]\s*(.+)", t, re.I)
     price = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]{2,7})|([\d,]{2,7})\s*(?:rs|rupees|/-)", t, re.I)
-    qty = re.search(r"\b(\d{1,2}|one|two|three|four|five|ek|do|teen|char)\s*(?:x\s*)?(?:pcs?|pieces?|nos?|sets?|"
-                    r"units?|items?)?\s+([a-z][a-z \-]{2,40}?)(?:,|\.|\bsize\b|\bin\b|\bcolou?r\b|$)", low, re.M)
     want = re.search(r"\b(?:want|need|order|send|book|chahiye)\b[^\n]*", t, re.I)
+    # the quantity comes from the line that asks for the item, never from an address ("12 Test Street")
+    qty_src = want.group(0).lower() if want else low
+    qty = re.search(r"\b(\d{1,2}|one|two|three|four|five|ek|do|teen|char)\s*(?:x\s*)?(?:pcs?|pieces?|nos?|sets?|"
+                    r"units?|items?)?\s+([a-z][a-z \-]{2,40}?)(?=\s*(?:,|\.|\bsize\b|\bin\b|\bcolou?r\b|\bfor\b|"
+                    r"\bat\b|₹|\d|$))", qty_src, re.M)
     product = ""
     if want:
         product = re.sub(r"^(?:i\s+)?(?:want|need|order|send|book)\s+(?:to\s+order\s+)?", "", want.group(0),
                          flags=re.I).strip(" .!")
-        product = re.sub(r"\b(?:please|pls|chahiye)\b", "", product, flags=re.I).strip(" ,.")
+        product = re.sub(r"\b(?:please|pls|chahiye)\b", "", product, flags=re.I)
+        # drop price and payment words: "for 499 rupees, cash on delivery" belongs in other fields
+        product = re.sub(r"\s*(?:\bfor\b|\bat\b|@)?\s*(?:₹|rs\.?|inr)\s*[\d,]+(?:\s*(?:rupees|rs|/-))?", " ", product,
+                         flags=re.I)
+        product = re.sub(r"\s*(?:\bfor\b|\bat\b|@)?\s*[\d,]{2,7}\s*(?:rupees|rs\.?|/-)", " ", product, flags=re.I)
+        product = re.sub(r"[,.]?\s*\b(?:cash on delivery|cod|by upi|via upi|upi|gpay|phonepe|paid)\b.*$", "", product,
+                         flags=re.I)
+        product = re.sub(r"\b(?:each|per piece|per pc|only)\b", " ", product, flags=re.I)
+        product = re.sub(r"^\s*(?:a|an|one|1)\s+(?=[a-z])", "", product, flags=re.I)
+        product = re.sub(r"\s{2,}", " ", product).strip(" ,.")
     n = 1
     if qty:
         g = qty.group(1)
@@ -317,7 +329,7 @@ def extract_order(llm: BaseLLM, text: str, catalog: dict[str, int] | None = None
         try:
             draft, how = llm.structured(OrderDraft, EXTRACT_PROMPT, f"CHAT:\n{text[:6000]}", label="order_extract"), "ai"
         except Exception:  # noqa: BLE001 - the rule-based reader below still works
-            draft = None
+            draft, how = None, "ai_failed"
     if draft is None:
         draft = heuristic_draft(text)
     # never trust a price the chat didn't contain; fill it from the seller's own price list instead

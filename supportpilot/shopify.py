@@ -46,15 +46,22 @@ class ShopifyError(RuntimeError):
 
 def explain(errors, status: int | None = None) -> ShopifyError:
     """Turn a Shopify API error into a plain-language ShopifyError with a recovery hint."""
-    raw = str(errors)[:300]
+    if isinstance(errors, list):  # GraphQL: [{'message': ..., 'locations': ..., 'extensions': ...}] -> just the words
+        msgs = [e.get("message", "") if isinstance(e, dict) else str(e) for e in errors]
+        raw = "; ".join(dict.fromkeys(m for m in msgs if m)) or str(errors)
+    elif isinstance(errors, dict) and "message" in errors:
+        raw = str(errors["message"])
+    else:
+        raw = str(errors)
+    raw = re.sub(r"\s*See https?://\S+ for more details\.?", "", raw)[:200]
     low = raw.lower()
     if status in (401,) or "invalid api key or access token" in low:
         return ShopifyError("Shopify no longer accepts SellerPilot's access (the app was removed or the access "
                             "expired). Reconnect the store with Connect with Shopify.", "auth")
     if "not approved to" in low or "protected customer data" in low:
-        return ShopifyError("Shopify is withholding order and customer details from this app (protected customer "
-                            "data). The app owner must finish Shopify's identity check and choose the app's "
-                            f"distribution in the Dev Dashboard; then reconnect. Shopify said: {raw}", "protected_data")
+        return ShopifyError("Shopify is holding back order and customer details until the app owner finishes "
+                            "Shopify's identity check and picks the app's distribution (dev.shopify.com → your app → "
+                            f"Distribution). Then press Try again. Shopify said: \"{raw}\"", "protected_data")
     if status == 403 or "access denied" in low or "required access" in low or "scope" in low:
         return ShopifyError("SellerPilot doesn't have permission for this in Shopify (access scopes read_orders, "
                             f"write_orders, read_customers). Reconnect to grant it. Shopify said: {raw}", "scope")
