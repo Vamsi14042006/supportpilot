@@ -37,7 +37,7 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-6.0"
+APP_VERSION = "sellerpilot-6.1"
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#F3F2FF", "#B9B7D9", "#262844"
@@ -601,7 +601,8 @@ def live_sync(store_id: str) -> None:
         secs = int((datetime.now(ZoneInfo("UTC")) - datetime.fromisoformat(when.replace("Z", "+00:00"))).total_seconds())
         ago = f"{secs}s ago" if secs < 90 else f"{secs // 60} min ago"
     bad = conn.get("last_status") not in (None, "ok")
-    text = conn["last_status"] if bad else f"Live from Shopify, synced {ago}"
+    src = "your website" if conn.get("kind") == "woocommerce" else "Shopify"
+    text = conn["last_status"] if bad else f"Live from {src}, synced {ago}"
     st.markdown(f'<div class="live {"err" if bad else ""}"><i></i>{esc(text)}</div>', unsafe_allow_html=True)
     if rep.get("fetched"):
         st.toast(f"{rep['fetched']} new or updated Shopify order{'s' if rep['fetched'] > 1 else ''}",
@@ -1008,7 +1009,9 @@ def cod_risk() -> None:
             st.markdown(
                 f'<div class="order">{ring(o["score"], o["level"], o["level"].title() + " risk")}<div class="body"><div class="row"><div><span class="oid">{esc(oid)}</span>'
                 f'<div class="prod">{esc(o["product"])} for {esc(o.get("customer_name"))}, {esc(o.get("city"))}</div>'
-                f'<div class="meta">{esc(o.get("address"))} {esc(o.get("pincode"))}</div></div><div><div class="amt">'
+                f'<div class="meta">{esc(o.get("address"))}'
+                f'{"" if (o.get("pincode") or "") in (o.get("address") or "") else " " + esc(o.get("pincode"))}'
+                f'</div></div><div><div class="amt">'
                 f'{inr(o["amount"])}</div><div class="meta" style="text-align:right">likely loss {inr(o["expected_loss_inr"])}'
                 f'</div></div></div>{reasons}{gap}<div class="action">Next: {esc(o["action"])}</div>'
                 f'{f"<div class=chips>{chips}</div>" if chips else ""}</div></div>', unsafe_allow_html=True)
@@ -1293,13 +1296,15 @@ def rules_tab() -> None:
 
 
 def setup() -> None:
-    header("Store setup", "Create a store, connect it to Shopify for live orders, and check the rules your AI "
-           "team follows.")
+    header("Store setup", "Bring orders in automatically from your website, share an order link, and check the rules "
+           "your AI team follows.")
     if store:
-        tab_new, tab_live, tab_rules = st.tabs(["Add a new store", "Connect Shopify (live orders)",
-                                                f"Rules for {names[store]}"])
+        tab_live, tab_link, tab_new, tab_rules = st.tabs(["Connect your website", "Order link & button",
+                                                          "Add a new store", f"Rules for {names[store]}"])
         with tab_live:
             connect_tab()
+        with tab_link:
+            order_link_tab()
     else:
         tab_new, tab_rules = st.container(), None
     if tab_rules is not None:
@@ -1311,12 +1316,15 @@ def setup() -> None:
                     icon=":material/lock:")
             st.button("Sign up free", type="primary", on_click=go, args=("account",), key="setup_signup")
             return
-        if backend.shopify_ready():
+        where = st.segmented_control("Where do you sell?", ["Shopify website", "WooCommerce (WordPress) website",
+                                                            "WhatsApp, Instagram or other"],
+                                     default="WhatsApp, Instagram or other", key="new_where")
+        if where == "Shopify website" and backend.shopify_ready():
             connect_box("new")
-            with st.expander("Sell on WhatsApp or Instagram, or no Shopify? Set up here", icon=":material/chat:"):
-                manual_store_form(csv_only=True)
+        elif where == "WooCommerce (WordPress) website":
+            woo_box("new")
         else:
-            manual_store_form(csv_only=False)
+            manual_store_form(csv_only=backend.shopify_ready())
 
 
 def connect_box(key: str, store_id: str | None = None) -> None:
@@ -1337,6 +1345,99 @@ def connect_box(key: str, store_id: str | None = None) -> None:
         return
     st.link_button("Connect with Shopify", url, type="primary", icon=":material/link:")
     st.caption("Shopify opens in a new tab. Click **Install** there and you'll come back here, connected.")
+
+
+def woo_box(key: str, store_id: str | None = None) -> None:
+    """WooCommerce in three steps: site address, make a read-only key on your own site, paste it."""
+    what = "imports this store's website orders" if store_id else "creates your store and imports your website orders"
+    st.markdown(f'<div class="ask"><b>Connect your WooCommerce website</b><p class="meta">SellerPilot {what}, then '
+                'checks for new ones every 30 seconds. It only reads orders; it can\'t change your site.</p></div>',
+                unsafe_allow_html=True)
+    site = st.text_input("1. Your website address", placeholder="mystore.in", key=f"woo_site_{key}")
+    if not site.strip():
+        return
+    try:
+        page = backend.woo_key_page(site)
+    except Exception as err:  # noqa: BLE001
+        st.warning(str(err))
+        return
+    st.markdown("**2. Make a key on your website.** The button opens the right page in your WordPress admin. "
+                "Type *SellerPilot* as the description, choose **Read** as the permission, and press "
+                "**Generate API key**.")
+    st.link_button("Open the key page on my website", page, icon=":material/open_in_new:")
+    with st.form(f"woo_{key}"):
+        st.markdown("**3. Paste the two parts WordPress shows you.**")
+        ck = st.text_input("Consumer key (starts with ck_)", key=f"woo_ck_{key}")
+        cs = st.text_input("Consumer secret (starts with cs_)", type="password", key=f"woo_cs_{key}",
+                           help="Stored encrypted and only sent to your own website.")
+        if st.form_submit_button("Connect my website", type="primary", icon=":material/link:"):
+            try:
+                with st.spinner("Checking the key with your website and importing orders..."):
+                    r = backend.woo_connect(user_id(), site, ck, cs, store_id)
+            except LimitError as err:
+                st.warning(str(err), icon=":material/workspace_premium:")
+                return
+            except (ShopifyError, PermissionError, ValueError) as err:
+                st.error(str(err))
+                return
+            rep = r.get("sync") or {}
+            if rep.get("error"):
+                st.session_state["_flash"] = ("warning", f"Connected, but the first import failed: {rep['error']}")
+            else:
+                st.session_state["_flash"] = ("success", f"Connected {r['name']}. Imported {rep.get('fetched', 0)} "
+                                              "orders; new ones arrive every 30 seconds.")
+            go("orders", switch_store=r["store_id"])
+            st.rerun()
+
+
+def order_link_tab() -> None:
+    """The seller's shareable order link (for WhatsApp bio, Instagram, or an 'Order now' button on any site)."""
+    if store == DEMO:
+        st.info("Create your own store to get an order link.", icon=":material/storefront:")
+        return
+    st.markdown("Customers open your link, pick an item and send their details. Each order appears in **Orders → "
+                "To confirm**, so you never type it in. Prices always come from your list below.")
+    cat = backend.store_setting(store, "catalog")
+    if not cat:  # first time: suggest items the seller has already sold, with their prices
+        seen = {}
+        for o in backend.tracker_orders(store):
+            if o.get("amount") and o.get("product"):
+                seen.setdefault(o["product"].split(" + ")[0][:60], int(o["amount"] / max(1, o.get("quantity") or 1)))
+        cat = "\n".join(f"{k} - {v}" for k, v in list(seen.items())[:15])
+    with st.form("catalog"):
+        text = st.text_area("Your items and prices (one per line, like: Cotton kurta set - 799)", value=cat,
+                            height=160)
+        if st.form_submit_button("Save items", icon=":material/save:"):
+            from supportpilot.tracker import catalog_text, parse_catalog
+            items = parse_catalog(text)
+            backend.set_store_setting(store, "catalog", catalog_text(items))
+            st.toast(f"Saved {len(items)} items." + ("" if items else " Add a price to each line."))
+            st.rerun()
+    from supportpilot.tracker import parse_catalog
+    if not parse_catalog(backend.store_setting(store, "catalog")):
+        st.caption("Add at least one item with a price to turn on your order link.")
+        return
+    link = backend.order_link(store)
+    if not link:
+        if st.button("Turn on my order link", type="primary", icon=":material/link:"):
+            backend.order_link(store, create=True)
+            st.rerun()
+        return
+    st.success("Your order link is on.", icon=":material/check_circle:")
+    st.code(link, language=None, wrap_lines=True)
+    a, b = st.columns(2)
+    a.link_button("Open it like a customer", link, icon=":material/open_in_new:", width="stretch")
+    from urllib.parse import quote
+    b.link_button("Share on WhatsApp", f"https://wa.me/?text={quote(f'Order from {names[store]} here: {link}')}",
+                  icon=":material/send:", width="stretch")
+    st.markdown("**Add an Order now button to your website.** Paste this where you want the button:")
+    st.code(f'<a href="{link}" target="_blank" rel="noopener" style="display:inline-block;padding:12px 22px;'
+            'border-radius:10px;background:#ff7a1a;color:#1a0f05;font-weight:700;text-decoration:none">'
+            'Order now</a>', language="html", wrap_lines=True)
+    if st.button("Turn off this link", icon=":material/link_off:",
+                 help="Use this if the link is getting fake orders. Turning it on again gives you a new link."):
+        backend.disable_order_link(store)
+        st.rerun()
 
 
 def manual_store_form(csv_only: bool) -> None:
@@ -1406,7 +1507,9 @@ def connect_tab() -> None:
         if stt["state"] == "error":
             st.error(f"**Connected to {conn['shop']}, but the last sync failed.** {stt['detail']}",
                      icon=":material/sync_problem:")
-            if backend.shopify_ready():
+            if conn.get("kind") == "woocommerce":
+                woo_box("reconnect", store)
+            elif backend.shopify_ready():
                 connect_box("reconnect", store)
         elif stt["state"] == "connecting":
             st.info(f"Connected to **{conn['shop']}**. The first import hasn't finished yet.",
@@ -1423,13 +1526,24 @@ def connect_tab() -> None:
         if a.button("Sync now", icon=":material/sync:", type="primary"):
             try:
                 r = backend.sync(store, force=True) or {}
-                st.toast(f"Synced {r.get('fetched', 0)} orders from Shopify.")
+                src = "your website" if conn.get("kind") == "woocommerce" else "Shopify"
+                st.toast(f"Synced {r.get('fetched', 0)} orders from {src}.")
             except ShopifyError as err:
                 st.error(str(err))
             st.rerun()
         if b.button("Disconnect", icon=":material/link_off:"):
             backend.disconnect(store)
             st.rerun()
+        return
+    where = st.segmented_control("Your website runs on", ["Shopify", "WooCommerce (WordPress)", "Something else"],
+                                 default="Shopify", key="live_where")
+    if where == "WooCommerce (WordPress)":
+        woo_box("existing", store)
+        return
+    if where == "Something else":
+        st.markdown("For Dukaan, Instamojo, Wix or a site someone built for you:\n"
+                    "- Put your **Order now button** on the site (see the *Order link & button* tab). Orders come "
+                    "straight here.\n- Or export your orders as a CSV file and upload it when you add a store.")
         return
     if backend.shopify_ready():
         connect_box("existing", store)
@@ -1921,7 +2035,8 @@ def order_detail(oid: str) -> None:
         st.markdown(f'<div class="od"><div><div class="odt">{esc(o["order_id"])} · {esc(o["product"])}'
                     f'{" × " + str(o["quantity"]) if (o.get("quantity") or 1) > 1 else ""}</div>'
                     f'<div class="meta">{esc(o.get("customer_name"))} · {esc(o.get("phone") or "no phone")} · '
-                    f'{esc(o.get("address") or o.get("city") or "")} {esc(o.get("pincode") or "")}</div>'
+                    f'{esc(o.get("address") or o.get("city") or "")}'
+                    f'{"" if (o.get("pincode") or "") in (o.get("address") or "") else " " + esc(o.get("pincode"))}</div>'
                     f'<div style="margin-top:8px">{pills}</div></div><div class="odamt">{inr(o["amount"])}</div></div>',
                     unsafe_allow_html=True)
         if o["payment"] == "cod" and o["status"] in ("placed", "confirmed", "packed"):
@@ -2009,6 +2124,121 @@ def orders_page() -> None:
         order_detail(sel)
 
 
+def _export_chats(files) -> list[dict]:
+    """WhatsApp 'Export chat' files (.txt, or the .zip a phone makes): one file is one customer's chat. The
+    customer's name comes from the file name; only the most recent part is read (the latest order)."""
+    import io
+    import zipfile
+    out = []
+    for f in files or []:
+        raw, name = f.getvalue(), f.name
+        if name.lower().endswith(".zip"):
+            try:
+                z = zipfile.ZipFile(io.BytesIO(raw))
+                txt = next((n for n in z.namelist() if n.lower().endswith(".txt")), None)
+                raw = z.read(txt) if txt else b""
+            except (zipfile.BadZipFile, KeyError):
+                raw = b""
+        text = raw.decode("utf-8-sig", errors="ignore").strip()
+        if not text:
+            continue
+        who = re.sub(r"(?i)^whatsapp chat\s*(?:with|-)\s*|\.(txt|zip)$", "", name).strip(" -_")
+        out.append({"customer": who, "text": text[-4000:]})
+    return out
+
+
+PAY_LABEL = {"upi_pending": "UPI not paid", "paid": "Paid", "cod": "COD"}
+
+
+def bulk_orders() -> None:
+    """Many customers' chats in one go: read them all, check one table, save the ones you tick."""
+    from supportpilot.tracker import split_chats
+    txt = st.text_area("Paste chats from several customers", height=150, key="bulk_text",
+                       placeholder="Copy messages from each customer's chat and paste them one after another. "
+                                   "SellerPilot separates them by customer.")
+    files = st.file_uploader("Or upload WhatsApp chat exports (in a chat: ⋮ → More → Export chat → Without media)",
+                             type=["txt", "zip"], accept_multiple_files=True, key="bulk_files")
+    if st.button("Read all chats", type="primary", icon=":material/auto_awesome:",
+                 disabled=not (txt.strip() or files)):
+        chats = split_chats(txt) + _export_chats(files)
+        if not chats:
+            st.warning("Couldn't find any customer messages in that. Paste the chats as copied from WhatsApp.")
+            return
+        if len(chats) > 30:
+            st.info(f"Found {len(chats)} chats. Reading the first 30; add the rest in a second batch.")
+        with st.spinner(f"Reading {min(30, len(chats))} chats..."):
+            st.session_state["bulk_res"] = backend.extract_many(store, chats)
+        st.session_state["bulk_v"] = st.session_state.get("bulk_v", 0) + 1
+        st.rerun()
+    res = st.session_state.get("bulk_res")
+    if not res:
+        return
+    hows = {r["how"] for r in res}
+    section(f"Check {len(res)} orders", "Edit anything in the table, untick the ones that aren't orders, then save. "
+            + ("Read by AI." if hows == {"ai"} else "Read by simple rules (the AI is off or couldn't be reached), so "
+               "check carefully."))
+    rows = []
+    for r in res:
+        d, w = r["draft"], r["warnings"]
+        blocking = not d.get("is_order", True) or not d.get("product") or not d.get("unit_price")
+        rows.append({"Save": not blocking, "Customer": d.get("customer_name", ""), "Phone": d.get("phone", ""),
+                     "Item": d.get("product", ""), "Qty": int(d.get("quantity") or 1),
+                     "Price each ₹": int(d.get("unit_price") or 0), "Payment": PAY_LABEL.get(d.get("payment"), "UPI not paid"),
+                     "Address": d.get("address", ""), "City": d.get("city", ""), "PIN": d.get("pincode", ""),
+                     "Check": "; ".join(x.split(":")[0] for x in w) or "Looks complete"})
+    edited = st.data_editor(
+        pd.DataFrame(rows), key=f"bulk_ed_{st.session_state.get('bulk_v', 0)}", hide_index=True, width="stretch",
+        column_config={"Save": st.column_config.CheckboxColumn(width="small"),
+                       "Qty": st.column_config.NumberColumn(min_value=1, max_value=99, width="small"),
+                       "Price each ₹": st.column_config.NumberColumn(min_value=0, step=1),
+                       "Payment": st.column_config.SelectboxColumn(options=list(PAY_LABEL.values()), required=True),
+                       "Check": st.column_config.TextColumn(disabled=True, width="medium")})
+    a, b, _ = st.columns([1.3, 1, 2])
+    n = int(edited["Save"].sum())
+    if a.button(f"Save {n} orders", type="primary", icon=":material/check:", disabled=n == 0, width="stretch"):
+        back = {v: k for k, v in PAY_LABEL.items()}
+        saved, failed, keep = [], [], []
+        for i, r in edited.iterrows():
+            if not r["Save"]:
+                continue
+            try:
+                o = backend.add_order(store, {"customer_name": r["Customer"], "phone": str(r["Phone"] or ""),
+                                              "product": r["Item"], "quantity": int(r["Qty"] or 1),
+                                              "unit_price": int(r["Price each ₹"] or 0),
+                                              "payment": back.get(r["Payment"], "upi_pending"),
+                                              "address": r["Address"], "city": r["City"], "pincode": str(r["PIN"] or ""),
+                                              "channel": "whatsapp"})
+                saved.append(o["order_id"])
+            except ValueError as err:
+                failed.append(f"{r['Customer'] or 'A row'}: {err}")
+                keep.append(i)
+        if failed:  # keep only the rows that still need fixing, with the seller's edits
+            back_pay = {v: k for k, v in PAY_LABEL.items()}
+            left = []
+            for i in keep:
+                r = edited.loc[i]
+                d = res[i]["draft"] | {"customer_name": r["Customer"], "phone": str(r["Phone"] or ""),
+                                       "product": r["Item"], "quantity": int(r["Qty"] or 1),
+                                       "unit_price": int(r["Price each ₹"] or 0), "address": r["Address"],
+                                       "city": r["City"], "pincode": str(r["PIN"] or ""),
+                                       "payment": back_pay.get(r["Payment"], "upi_pending")}
+                left.append(res[i] | {"draft": d})
+            st.session_state["bulk_res"] = left
+            st.session_state["bulk_v"] = st.session_state.get("bulk_v", 0) + 1
+            st.session_state["_flash"] = ("warning", f"Saved {len(saved)}. Fix these and save again: "
+                                          + " ".join(failed))
+            st.rerun()
+        else:
+            st.session_state.pop("bulk_res", None)
+            st.session_state["_flash"] = ("success", f"Saved {len(saved)} orders: {', '.join(saved)}. They're in "
+                                          "Orders → To confirm.")
+            go("orders")
+            st.rerun()
+    if b.button("Clear", width="stretch"):
+        st.session_state.pop("bulk_res", None)
+        st.rerun()
+
+
 def add_order_page() -> None:
     if not require_store("Add an order"):
         return
@@ -2021,7 +2251,9 @@ def add_order_page() -> None:
                    icon=":material/check_circle:")
         wa_buttons(o)
         st.button("Open it in Orders", on_click=go, args=("orders",), key="ao_open")
-    t1, t2, t3 = st.tabs(["Paste the chat", "Speak it", "Type it"])
+    t1, tb, t2, t3 = st.tabs(["Paste the chat", "Many chats at once", "Speak it", "Type it"])
+    with tb:
+        bulk_orders()
     with t1:
         txt = st.text_area("Customer's messages", height=170, key="ao_text",
                            placeholder="Copy the messages from WhatsApp (long-press → Copy) and paste them here")
@@ -2056,6 +2288,8 @@ def add_order_page() -> None:
     d, how, warn, ch0 = st.session_state["ao_draft"]
     v = st.session_state.get("ao_v", 0)
     section("Check and save", "Filled by AI from the chat. Nothing is saved until you press Save." if how == "ai"
+            else "The AI couldn't be reached just now, so simple rules filled this in. Please check every field."
+            if how == "ai_failed"
             else "Filled from the chat by rules (AI is off). Please check every field." if how == "rules"
             else "Fill in the order.")
     for w in warn:
@@ -2160,6 +2394,74 @@ def track_view(ref: str) -> None:
                 unsafe_allow_html=True)
 
 
+def order_view(ref: str) -> None:
+    """The seller's public order link: customers pick an item and send their details. No login. Prices come
+    from the seller's list; the order lands in the seller's 'To confirm' column."""
+    st.markdown('<style>[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],'
+                '[data-testid="stExpandSidebarButton"]{display:none}.block-container{max-width:600px}</style>',
+                unsafe_allow_html=True)
+    b = get_backend(APP_VERSION)
+    try:
+        f = b.public_order_form(ref)
+    except Exception:  # noqa: BLE001
+        f = None
+    if not f:
+        st.markdown('<div class="trk"><h1>This order link isn\'t active</h1><p>Please ask the seller for a new '
+                    'link.</p></div>', unsafe_allow_html=True)
+        return
+    done = st.session_state.get("_placed")
+    if done:
+        st.markdown(f'<div class="trk"><div class="trs">{esc(f["store_name"])}</div><h1>Order received</h1>'
+                    f'<p>{esc(done["product"])}{" × " + str(done["quantity"]) if done["quantity"] > 1 else ""} · '
+                    f'{inr(done["amount"])}</p><p class="meta">Order {esc(done["order_id"])}. The seller will confirm '
+                    'it with you on WhatsApp.</p></div>', unsafe_allow_html=True)
+        st.link_button("Track this order", done["track"], type="primary", icon=":material/local_shipping:",
+                       width="stretch")
+        if st.button("Place another order", width="stretch"):
+            st.session_state.pop("_placed", None)
+            st.rerun()
+        return
+    st.markdown(f'<div class="trk"><div class="trs">{esc(f["store_name"])}</div><h1>Place your order</h1>'
+                '<p class="meta">Fill this in and the seller confirms it with you on WhatsApp. Nothing is charged '
+                'here.</p></div>', unsafe_allow_html=True)
+    if not f["catalog"]:
+        st.info("The seller hasn't added their items yet. Please order on WhatsApp for now.")
+        return
+    items = {f'{c["name"]} · {inr(c["price"])}': c["name"] for c in f["catalog"]}
+    with st.form("public_order"):
+        pick = st.selectbox("What would you like?", list(items))
+        a, c = st.columns([1, 2])
+        qty = a.number_input("Quantity", 1, 20, 1)
+        notes = c.text_input("Size, colour or note (optional)", max_chars=200)
+        name = st.text_input("Your name", max_chars=60)
+        phone = st.text_input("Mobile number (WhatsApp)", max_chars=14, placeholder="10 digits")
+        addr = st.text_area("Delivery address (house or flat number, street, landmark)", height=80, max_chars=200)
+        x, y = st.columns(2)
+        city = x.text_input("City", max_chars=40)
+        pin = y.text_input("PIN code", max_chars=6)
+        pay = st.radio("How will you pay?", ["upi", "cod"], horizontal=True,
+                       format_func={"upi": "UPI (the seller sends a payment link)", "cod": "Cash on delivery"}.get)
+        hp = st.text_input("Leave this empty", key="hp_field", label_visibility="collapsed")  # bots fill it
+        sent = st.form_submit_button("Send my order", type="primary", width="stretch")
+    st.markdown('<style>div[data-testid="stTextInput"]:has(input[aria-label="Leave this empty"]){display:none}'
+                '</style>', unsafe_allow_html=True)
+    if sent:
+        import time as _t
+        if hp or _t.time() - st.session_state.get("_last_order", 0) < 30:
+            st.warning("Please wait a moment before sending another order.")
+            return
+        try:
+            r = b.public_place_order(ref, {"product": items[pick], "quantity": qty, "notes": notes,
+                                           "customer_name": name, "phone": phone, "address": addr, "city": city,
+                                           "pincode": pin, "payment": pay})
+        except (ValueError, PermissionError) as err:
+            st.warning(str(err))
+            return
+        st.session_state["_last_order"] = _t.time()
+        st.session_state["_placed"] = r
+        st.rerun()
+
+
 # ================================================================ navigation & sidebar
 def shopify_return() -> None:
     qp = st.query_params
@@ -2184,6 +2486,9 @@ def shopify_return() -> None:
 
 if st.query_params.get("t") and backend.mode != "api":
     track_view(st.query_params.get("t"))
+    st.stop()
+if st.query_params.get("order") and backend.mode != "api":
+    order_view(st.query_params.get("order"))
     st.stop()
 shopify_return()
 if user_id() and current_user() is None:

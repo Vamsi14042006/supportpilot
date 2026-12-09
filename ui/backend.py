@@ -137,6 +137,90 @@ class LocalBackend:
         view = tracker.public_view(self._db(store), tok)
         return view | {"store_name": meta["name"]} if view else None
 
+    # ---- many chats at once
+    def extract_many(self, store, chats: list[dict], limit: int = 30):
+        """Read up to `limit` customer chats into order drafts for one review table."""
+        out = []
+        for c in chats[:limit]:
+            d, how, warn = self.extract_order(store, c["text"])
+            if not d.get("customer_name") and c.get("customer"):
+                d["customer_name"] = c["customer"]
+                warn = [w for w in warn if not w.startswith("Customer name")]
+            out.append({"draft": d, "how": how, "warnings": warn})
+        return out
+
+    # ---- the seller's public order link
+    def order_link(self, store, create=False):
+        """'<APP_URL>/?order=<store>~<code>' when the link is on, else None. create=True turns it on."""
+        import secrets as _secrets
+        from supportpilot import tracker
+        db = self._db(store)
+        code = tracker.setting(db, "order_link")
+        if not code and create:
+            code = _secrets.token_urlsafe(6)
+            tracker.set_setting(db, "order_link", code)
+            self.reg.persist()
+        if not code:
+            return None
+        base = os.getenv("APP_URL", "https://vamsi-supportpilot.streamlit.app/").rstrip("/")
+        return f"{base}/?order={store}~{code}"
+
+    def disable_order_link(self, store):
+        from supportpilot import tracker
+        tracker.set_setting(self._db(store), "order_link", "")
+        self.reg.persist()
+
+    def _link_store(self, ref):
+        from supportpilot import tracker
+        store, _, code = (ref or "").partition("~")
+        meta = self.reg.get(store) if store else None
+        if not meta or meta.get("is_demo") or len(code) < 6:
+            return None, None
+        db = self._db(store)
+        saved = tracker.setting(db, "order_link")
+        import hmac as _hmac
+        if not saved or not _hmac.compare_digest(saved, code):
+            return None, None
+        return store, db
+
+    def public_order_form(self, ref):
+        """What a customer sees on the order link: the shop's name, its items and prices. Nothing else."""
+        from supportpilot import tracker
+        store, db = self._link_store(ref)
+        if not store:
+            return None
+        return {"store_name": self.reg.get(store)["name"],
+                "catalog": tracker.parse_catalog(tracker.setting(db, "catalog")),
+                "upi": bool(tracker.setting(db, "upi_id"))}
+
+    def public_place_order(self, ref, form):
+        from supportpilot import tracker
+        store, db = self._link_store(ref)
+        if not store:
+            raise PermissionError("This order link isn't active any more. Ask the seller for a new one.")
+        o = tracker.place_link_order(db, form, tracker.parse_catalog(tracker.setting(db, "catalog")))
+        self.reg.persist()
+        return {"order_id": o["order_id"], "amount": o["amount"], "product": o["product"],
+                "quantity": o.get("quantity") or 1, "track": self.tracking_link(store, o["order_id"])}
+
+    # ---- WooCommerce (WordPress) websites
+    def woo_key_page(self, site):
+        from supportpilot.woocommerce import key_page_url
+        return key_page_url(site)
+
+    def woo_connect(self, user_id, site, key, secret, store=None):
+        if not user_id:
+            raise PermissionError("Sign in first.")
+        if store and not self.reg.can_access(store, user_id):
+            raise PermissionError("That store isn't yours.")
+
+        def check(uid):
+            user = self.accounts.get(uid)
+            if user is None:
+                raise PermissionError("Account not found. Sign in and try again.")
+            self.accounts.check_new_store(user, self.reg.owned_count(uid), 0)
+        return self.reg.connect_woocommerce(store, site, key, secret, owner_id=user_id, owner_check=check)
+
     def order_actions(self, store):
         from supportpilot import automations
         return automations.order_actions(self.svc(store).db)
@@ -368,6 +452,7 @@ STORE_METHODS = {
     "cod_queue", "cod_message", "insights", "listing_fix", "ask", "trends", "store_status", "order_actions",
     "prepare_cod_draft", "tracker_summary", "tracker_orders", "tracker_order", "payments_due", "extract_order",
     "add_order", "set_stage", "set_payment", "store_setting", "set_store_setting", "tracking_link",
+    "extract_many", "order_link", "disable_order_link",
 }
 
 
@@ -405,6 +490,8 @@ class HttpBackend:
     copilot = copilot_execute = automations = set_automation = run_automations = mark_outbox = carts = _no_accounts
     tracker_summary = tracker_orders = tracker_order = payments_due = extract_order = add_order = _no_accounts
     set_stage = set_payment = store_setting = set_store_setting = tracking_link = public_track = _no_accounts
+    extract_many = order_link = disable_order_link = public_order_form = public_place_order = _no_accounts
+    woo_key_page = woo_connect = _no_accounts
     show_demo = True
 
     def order_count(self, store):
