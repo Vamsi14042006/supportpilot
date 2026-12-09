@@ -133,7 +133,7 @@ def run(reg, store_id: str, carts: list[dict] | None = None) -> list[str]:
         return done
     name = reg.get(store_id)["name"]
     risky = [o for o in cod_queue(db) if o["level"] in ("high", "medium")]
-    if on["cod_tag_high"] and reg.connection(store_id):
+    if on["cod_tag_high"] and reg.is_shopify(store_id):
         for o in (o for o in risky if o["level"] == "high"):
             if queue_message(db, "tagged", o["order_id"], o.get("customer_name") or "", "", "", None):
                 try:

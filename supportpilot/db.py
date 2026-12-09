@@ -217,10 +217,20 @@ class Database:
     def upsert_orders(self, rows: list[dict]) -> dict:
         """Add or update orders from a live connector (keeps everything else, unlike a CSV import)."""
         customers, orders, refunds, errors = self._records(rows)
+        # Update in place, never delete-and-reinsert: the seller's own columns (tracking link, notes, payment
+        # they marked) survive a re-sync, and a stage the seller moved forward isn't pulled back by a store that
+        # hasn't caught up yet. Cancelled / returned from the store always win.
+        rank = ("CASE {c} WHEN 'placed' THEN 0 WHEN 'confirmed' THEN 1 WHEN 'packed' THEN 2 WHEN 'shipped' THEN 3 "
+                "WHEN 'in_transit' THEN 3 WHEN 'out_for_delivery' THEN 4 WHEN 'delivered' THEN 5 ELSE 9 END")
+        keep = [col for col in ORDER_COLS if col not in ("order_id", "status")]
+        upsert = (f"INSERT INTO orders ({','.join(ORDER_COLS)}) VALUES ({','.join('?' * len(ORDER_COLS))}) "
+                  f"ON CONFLICT(order_id) DO UPDATE SET {', '.join(f'{k}=excluded.{k}' for k in keep)}, "
+                  f"status = CASE WHEN excluded.status IN ('cancelled','rto') OR "
+                  f"{rank.format(c='excluded.status')} >= {rank.format(c='orders.status')} "
+                  f"THEN excluded.status ELSE orders.status END")
         with self.conn() as c:
             c.executemany("INSERT OR REPLACE INTO customers VALUES (?,?,?,?,?,?)", list(customers.values()))
-            c.executemany(f"INSERT OR REPLACE INTO orders ({','.join(ORDER_COLS)}) VALUES "
-                          f"({','.join('?' * len(ORDER_COLS))})", orders)
+            c.executemany(upsert, orders)
             c.executemany("INSERT OR IGNORE INTO refunds (refund_id, order_id, customer_id, amount, reason, status, "
                           "auto_approved, created_at) VALUES (?,?,?,?,?,'approved',1,?)", refunds)
         return {"customers": len(customers), "orders": len(orders), "returns": len(refunds), "errors": errors}

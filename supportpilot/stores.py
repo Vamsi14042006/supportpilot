@@ -209,7 +209,10 @@ class StoreRegistry:
             if not row:
                 return None
             secret = self._fernet().decrypt(row["secret"].encode()).decode()
-            if row["kind"] == "shopify_oauth":
+            if row["kind"] == "woocommerce":
+                from .woocommerce import WooClient
+                self._clients[store_id] = WooClient(row["shop"], row["client_id"], secret, http=self._http)
+            elif row["kind"] == "shopify_oauth":
                 from .shopify import OAuthShopifyClient
                 app_id, app_secret = shopify_app()
                 self._clients[store_id] = OAuthShopifyClient(
@@ -231,6 +234,43 @@ class StoreRegistry:
                                                       self._fernet().encrypt(client_secret.encode()).decode()))
         self._clients[store_id] = client
         return self.sync(store_id, force=True)
+
+    def is_shopify(self, store_id: str) -> bool:
+        row = self.meta.one("SELECT kind FROM connections WHERE store_id=?", (store_id,))
+        return bool(row) and row["kind"] in ("shopify", "shopify_oauth")
+
+    def connect_woocommerce(self, store_id: str | None, site: str, key: str, secret: str,
+                            owner_id: str | None = None, owner_check=None) -> dict:
+        """Check a WooCommerce key against the seller's site, save it encrypted and import orders. With no
+        store_id a store is created, named after the website. Returns {store_id, name, new, sync}."""
+        from .woocommerce import WooClient, WooError
+        client = WooClient(site, key, secret, http=self._http)
+        info = client.check()  # fails with a plain message before anything is saved
+        new = not store_id
+        if new:
+            row = self.meta.one("SELECT c.store_id FROM connections c JOIN stores s USING(store_id) "
+                                "WHERE c.shop=? AND s.owner_id IS ?", (client.shop, owner_id))
+            store_id = row["store_id"] if row else None
+            new = store_id is None
+        if new:
+            if owner_check:
+                owner_check(owner_id)
+            from .onboarding import extract_rules
+            try:
+                rules, _ = extract_rules(self.llm, DEFAULT_POLICY)
+            except Exception:  # noqa: BLE001
+                rules = StoreRules()
+            store_id = self.create_store(info["name"], DEFAULT_POLICY, "", rules, "general", owner_id=owner_id)
+        self.meta.execute("INSERT OR REPLACE INTO connections (store_id, kind, shop, client_id, secret) VALUES "
+                          "(?, 'woocommerce', ?, ?, ?)", (store_id, client.shop, client.client_id,
+                                                         self._fernet().encrypt(client.secret.encode()).decode()))
+        self._clients[store_id] = client
+        try:
+            rep = self.sync(store_id, force=True)
+        except WooError as err:
+            rep = {"error": str(err)}
+        self.persist()
+        return {"store_id": store_id, "name": self.get(store_id)["name"], "new": new, "sync": rep}
 
     # ---- one click: "Connect with Shopify"
     def oauth_state(self, user_id: str, store_id: str | None = None) -> str:
@@ -302,7 +342,7 @@ class StoreRegistry:
     def tag_order(self, store_id: str, order_id: str, tags: list[str]) -> list[str]:
         from .shopify import ShopifyError, tag_order
         from . import automations
-        client = self._client(store_id)
+        client = self._client(store_id) if self.is_shopify(store_id) else None
         db = self.service(store_id).db
         if client is None:
             automations.log(db, "failed", f"Couldn't tag {order_id}: the store isn't connected to Shopify")
@@ -333,7 +373,7 @@ class StoreRegistry:
                 return base | {"state": "csv", "label": "Orders added by you", "detail": f"{n} orders added here or "
                                "from a file. Connect a website to bring orders in automatically.", "action": None}
             return base | {"state": "disconnected", "label": "Not connected",
-                           "detail": "Connect Shopify to bring in your orders.", "action": "setup"}
+                           "detail": "Connect your website (Shopify or WooCommerce) to bring in orders.", "action": "setup"}
         if conn.get("last_status") not in (None, "ok"):
             return base | {"state": "error", "label": "Sync problem", "detail": conn["last_status"],
                            "action": "setup"}
@@ -362,6 +402,9 @@ class StoreRegistry:
         client = self._client(store_id)
         if client is None:
             return None
+        woo = not self.is_shopify(store_id)
+        if woo:
+            from .woocommerce import sync_store
         now = time.time()
         if not force and now - self._last_poll.get(store_id, 0) < min_interval:
             return {"skipped": True}
@@ -374,7 +417,8 @@ class StoreRegistry:
             raise
         except Exception as err:  # network blips: keep the old data, report, try again next poll
             self.meta.execute("UPDATE connections SET last_status=? WHERE store_id=?",
-                              (f"Couldn't reach Shopify ({type(err).__name__}). Retrying.", store_id))
+                              (f"Couldn't reach {'your website' if woo else 'Shopify'} ({type(err).__name__}). "
+                               "Retrying.", store_id))
             return {"error": type(err).__name__}
         self.meta.execute("UPDATE connections SET last_sync=?, last_status='ok', last_report=? WHERE store_id=?",
                           (report["synced_at"], json.dumps(report), store_id))
@@ -386,7 +430,7 @@ class StoreRegistry:
     def carts(self, store_id: str) -> list[dict]:
         """Open abandoned checkouts from Shopify (empty if the store isn't connected)."""
         from .shopify import abandoned_checkouts
-        client = self._client(store_id)
+        client = self._client(store_id) if self.is_shopify(store_id) else None
         return abandoned_checkouts(client) if client else []
 
     def run_automations(self, store_id: str) -> list[str]:

@@ -24,7 +24,7 @@ from .db import Database
 from .llm import BaseLLM
 
 CHANNELS = {"website": "Website", "whatsapp": "WhatsApp", "instagram": "Instagram", "phone": "Phone call",
-            "shop": "Shop counter"}
+            "shop": "Shop counter", "link": "Order link"}
 STAGES = [("placed", "To confirm"), ("confirmed", "To pack"), ("packed", "Packed"), ("shipped", "Shipped"),
           ("delivered", "Delivered"), ("rto", "Returned"), ("cancelled", "Cancelled")]
 STAGE_LABEL = dict(STAGES) | {"in_transit": "Shipped", "out_for_delivery": "Shipped", "returned": "Returned"}
@@ -34,7 +34,7 @@ NEXT_LABEL = {"confirmed": "Mark confirmed", "packed": "Mark packed", "shipped":
               "delivered": "Mark delivered"}
 PAYMENTS = {"paid": "Paid", "upi_pending": "UPI not paid yet", "cod": "COD, collect on delivery",
             "collected": "COD collected", "refused": "COD refused"}
-PREFIX = {"whatsapp": "WA", "instagram": "IG", "phone": "PH", "shop": "SH", "website": "WEB"}
+PREFIX = {"whatsapp": "WA", "instagram": "IG", "phone": "PH", "shop": "SH", "website": "WEB", "link": "OL"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS order_events (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT, kind TEXT,
@@ -281,7 +281,8 @@ def heuristic_draft(text: str) -> OrderDraft:
     phone = re.search(r"(?<!\d)(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})(?!\d)", t)
     pin = re.search(r"(?<!\d)([1-9]\d{5})(?!\d)", re.sub(r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}", "", t))
     addr = re.search(r"\b(?:address|addr|deliver to|ship to)\s*[:\-]\s*(.+)", t, re.I)
-    price = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]{2,7})|([\d,]{2,7})\s*(?:rs|rupees|/-)", t, re.I)
+    price = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]{2,7})|([\d,]{2,7})\s*(?:rs|rupees|/-|each\b|per piece|only\b)|"
+                      r"\b(?:price|cost|rate)\s*(?:is|:|-)?\s*([\d,]{2,7})\b", t, re.I)
     want = re.search(r"\b(?:want|need|order|send|book|chahiye)\b[^\n]*", t, re.I)
     # the quantity comes from the line that asks for the item, never from an address ("12 Test Street")
     qty_src = want.group(0).lower() if want else low
@@ -314,7 +315,7 @@ def heuristic_draft(text: str) -> OrderDraft:
     if address:
         parts = [p.strip() for p in re.split(r",", re.sub(r"\b[1-9]\d{5}\b", "", address)) if p.strip()]
         city = parts[-1] if parts else ""
-    amount = (price.group(1) or price.group(2)).replace(",", "") if price else "0"
+    amount = (price.group(1) or price.group(2) or price.group(3)).replace(",", "") if price else "0"
     question_only = not want and "?" in t and not addr
     return OrderDraft(customer_name=(name.group(1).strip() if name else (speakers[0] if speakers else "")),
                       phone=re.sub(r"\D", "", phone.group(1)) if phone else "", address=address, city=city,
@@ -373,3 +374,90 @@ def tracking_text(o: dict, store_name: str, link: str) -> str:
     first = (o.get("customer_name") or "there").split(" ")[0]
     return (f"Hi {first}! Track your {store_name} order {o['order_id']} ({o['product']}) here: {link}\n"
             "You'll see when it's packed, shipped and out for delivery.")
+
+
+# ------------------------------------------------------------------ many chats at once
+# "[9/12/26, 10:12:33 AM] Meera: hi" (iPhone export, copy) | "9/12/26, 10:12 am - Meera: hi" (Android export)
+# | "[10:12, 9/12/2026] Meera: hi" (WhatsApp Web copy)
+MSG = re.compile(r"^\u200e?\[?(\d{1,2}[/.\-]\d{1,2}(?:[/.\-]\d{2,4})?,?\s+\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?|"
+                 r"\d{1,2}[:.]\d{2}(?:\s*[ap]m)?,\s*\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4})\]?\s*(?:-\s*)?([^:\n]{1,40}):\s?(.*)$",
+                 re.I)
+SELLER_NAMES = {"you", "me", "seller", "admin", "store", "shop"}
+
+
+def split_chats(text: str, seller: str = "") -> list[dict]:
+    """Split pasted WhatsApp text into one chat per customer.
+
+    Lines with a WhatsApp time stamp are grouped by who sent them (the seller's own replies are kept with the
+    customer they answered, so "Price is 799" still counts). Text without time stamps is split on blank lines
+    or '---'. Returns [{'customer': name, 'text': chat}] in first-seen order.
+    """
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    stamped = [MSG.match(ln.strip()) for ln in lines]
+    me = {seller.strip().lower()} | SELLER_NAMES if seller else SELLER_NAMES
+    if sum(1 for m in stamped if m) >= 1:
+        chats: dict[str, list[str]] = {}
+        current = None
+        for ln, m in zip(lines, stamped):
+            if m:
+                who = m.group(2).strip().lstrip("~").strip()
+                if who.lower() not in me and not who.lower().startswith("messages and calls"):
+                    current = who
+                    chats.setdefault(who, [])
+                if current is not None:
+                    chats[current].append(ln.strip())
+            elif ln.strip() and current is not None:
+                chats[current][-1] += " " + ln.strip()  # a message that ran onto the next line
+        return [{"customer": who, "text": "\n".join(msgs)} for who, msgs in chats.items() if msgs]
+    blocks = [b.strip() for b in re.split(r"\n\s*(?:-{3,}|={3,})\s*\n|\n\s*\n", text or "") if b.strip()]
+    out = []
+    for b in blocks:
+        m = re.match(r"^([A-Za-z][A-Za-z .]{1,30}):", b)
+        out.append({"customer": m.group(1).strip() if m else "", "text": b})
+    return out
+
+
+# ------------------------------------------------------------------ the seller's order link
+def parse_catalog(text: str) -> list[dict]:
+    """'Cotton kurta set - 799' / 'Silk saree ₹2,499' lines -> [{'name', 'price'}]. Lines without a price are
+    skipped (customers must see what they'll pay)."""
+    out, seen = [], set()
+    for ln in (text or "").splitlines():
+        m = re.match(r"^\s*[-*•]?\s*(.+?)\s*(?:[-–:|@=]|\bat\b|\brs\.?|₹)+\s*(?:rs\.?|₹)?\s*([\d,]{1,7})\s*(?:/-|rs)?\s*$",
+                     ln, re.I)
+        if not m:
+            continue
+        name, price = m.group(1).strip(" -:₹"), int(m.group(2).replace(",", "") or 0)
+        if name and price > 0 and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append({"name": name[:80], "price": price})
+    return out[:60]
+
+
+def catalog_text(items: list[dict]) -> str:
+    return "\n".join(f"{i['name']} - {i['price']}" for i in items)
+
+
+def place_link_order(db: Database, form: dict, catalog: list[dict]) -> dict:
+    """A customer's order from the seller's public order link. Prices come from the seller's list, never from
+    the form, and the order waits in 'To confirm' like every other order."""
+    prices = {c["name"]: c["price"] for c in catalog}
+    item = form.get("product") or ""
+    if item not in prices:
+        raise ValueError("Pick an item from the list.")
+    phone = re.sub(r"\D", "", form.get("phone") or "")[-10:]
+    if not re.fullmatch(r"[6-9]\d{9}", phone):
+        raise ValueError("Enter your 10-digit mobile number, so the seller can confirm on WhatsApp.")
+    if not (form.get("customer_name") or "").strip():
+        raise ValueError("Enter your name.")
+    if len((form.get("address") or "").strip()) < 8:
+        raise ValueError("Enter your full delivery address with house or flat number.")
+    if not re.fullmatch(r"[1-9]\d{5}", re.sub(r"\D", "", form.get("pincode") or "")):
+        raise ValueError("Enter your 6-digit PIN code.")
+    qty = max(1, min(20, int(form.get("quantity") or 1)))
+    pay = "cod" if form.get("payment") == "cod" else "upi_pending"
+    note = (form.get("notes") or "").strip()
+    return add_order(db, {"customer_name": form["customer_name"].strip()[:60], "phone": phone,
+                          "address": form["address"].strip()[:200], "city": (form.get("city") or "").strip()[:40],
+                          "pincode": form["pincode"], "product": item, "quantity": qty, "unit_price": prices[item],
+                          "payment": pay, "channel": "link", "notes": note[:300]})
