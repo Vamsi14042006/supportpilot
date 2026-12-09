@@ -10,14 +10,15 @@ Know this well enough to draw the architecture from memory and open any file whe
 
 ## 2. The solution (30-second pitch)
 
-> "A seller pastes their return policy and uploads an orders CSV. An onboarding agent turns the policy into validated rules (policy-as-code) that the seller approves, and the store gets an isolated tenant with its own database. Then five agents work on that store's data. First, a **support agent**: a LangGraph workflow with hybrid RAG, voice in Telugu and Hindi, AI photo checks, and the seller's own refund rules enforced in code, plus human approval for big refunds. Second, a **fraud-risk agent**. Third, a **COD RTO-risk agent** that scores cash-on-delivery orders before dispatch from pincode and buyer history and drafts WhatsApp confirmations. Fourth, a **returns analyst** that finds root causes per product and writes the listing fix with rupees saved. Fifth, a **safe text-to-SQL analyst**. It's deployed on Streamlit Cloud, with a FastAPI backend, an MCP server, 90 tests and a 22-scenario agent eval in CI."
+> "A seller types their Shopify store address and clicks Connect. OAuth brings them back with a signed, HMAC-verified callback; SellerPilot creates the store, reads the refund policy, imports orders and keeps syncing every 30 seconds (a CSV upload is the fallback). An onboarding agent turns the policy into validated rules (policy-as-code) that the seller approves, and the store gets an isolated tenant with its own database. Then five agents work on that store's data. First, a **support agent**: a LangGraph workflow with hybrid RAG, voice in Telugu and Hindi, AI photo checks, and the seller's own refund rules enforced in code, plus human approval for big refunds. Second, a **fraud-risk agent**. Third, a **COD RTO-risk agent** that scores cash-on-delivery orders before dispatch from pincode and buyer history and drafts WhatsApp confirmations. Fourth, a **returns analyst** that finds root causes per product and writes the listing fix with rupees saved. Fifth, a **safe text-to-SQL analyst**. It's deployed on Streamlit Cloud, with a FastAPI backend, an MCP server, 124 tests and a 22-scenario agent eval in CI. The home screen answers three questions: is my store connected, what needs me, and what do I do now."
 
 ## 3. Resume bullets
 
 - Built **SellerPilot**, a multi-tenant agentic AI platform giving small Indian sellers an AI operations team: customer support, COD return-to-origin (RTO) risk, return root-cause analysis, fraud screening and natural-language analytics (LangGraph, Groq LLMs, Qdrant, FastAPI, Streamlit).
 - Designed **policy-as-code onboarding**: an LLM extracts Pydantic-validated refund rules from each seller's policy for owner review; rules are enforced deterministically, with database-per-tenant isolation.
 - Built an explainable **COD RTO-risk agent** (pincode refusal history, buyer history, address quality) and a **returns analyst** (LLM theme clustering → product fixes with ₹ impact), on demo data calibrated to Indian COD/RTO benchmarks.
-- Shipped a **safe text-to-SQL analyst** with layered defences (schema without PII, SQL validator, read-only connection, SQLite authorizer); 90 automated tests, scenario evals in CI, live deployment.
+- Shipped a **safe text-to-SQL analyst** with layered defences (schema without PII, SQL validator, read-only connection, SQLite authorizer); 124 automated tests, scenario evals in CI, live deployment.
+- Built **one-click Shopify onboarding** (OAuth authorization-code grant, HMAC callback verification, signed state, expiring tokens with automatic refresh) and an honest action model: Shopify writes, WhatsApp drafts and refund approvals are shown as done only when they actually happened.
 
 ---
 
@@ -33,6 +34,11 @@ Know this well enough to draw the architecture from memory and open any file whe
 | Text-to-SQL with 4 layers | A validator alone can be bypassed; the SQLite authorizer enforces read-only and blanks PII at the engine level | Some legitimate queries are rejected (e.g. ones that mention `address`) |
 | Returns analyst low-sample guard | One return out of one sale isn't a "100% return rate" | Small products surface later |
 | Graph for support, plain functions for analysts | Support needs branching, pauses and checkpoints; analytics are single-pass pipelines | Two styles in one codebase |
+| One-click OAuth instead of pasted keys | Sellers can't create apps or copy secrets; the platform owns one app and each seller only approves it | Needs Shopify identity check, distribution and protected-data approval before outside stores can connect |
+| Show an action as done only after it happened | Sellers act on what the screen says; a "tagged" toast that hides a failure costs real money | More states to design (draft, written, failed, sent) |
+| Refund "approve" records a decision; money moves in Shopify | SellerPilot holds no payment credentials, and moving money needs its own audit and permissions | The owner does one more step; the screen says so plainly |
+| Server-side tenant guard (`ScopedBackend`) as well as the store picker | The UI isn't a security boundary; every store-level call checks ownership | One more lookup per call |
+| 3D only where it helps decide | The conveyor shows today's COD mix at a glance; the 3D map shows where refusals cluster. Tables and bars carry exact numbers | WebGL cost; text fallback and reduced-motion handled |
 | Offline demo mode everywhere | Free, deterministic tests and CI; the app never breaks without a key | Demo-mode quality isn't LLM quality, so evaluate with a real model |
 
 ---
@@ -51,6 +57,11 @@ Know this well enough to draw the architecture from memory and open any file whe
 7. **How does the returns analyst handle messy text?** One batched structured LLM call labels unique reasons (Hinglish, typos), with keyword rules as a fallback. Then it aggregates per product: return rate, top theme share, ₹ refunded, RTO loss → fix + estimated saving = (refunds + reverse shipping) × theme share × the fix's expected prevention rate.
 8. **How is the COD risk computed?** Points: pincode refusal rate (from the store's own history, minimum 5 orders), past refusals versus received COD orders, first-time buyer, address without a house number or landmark-only, high value, several COD orders at once. Levels: ≥60 high, ≥35 medium. Expected loss = estimated p(RTO) × ~₹145 of wasted two-way shipping.
 
+**Workflows and honesty**
+12. **What happens when Shopify blocks access?** `explain()` classifies Shopify's error (protected customer data, scope, auth, not found). The store status turns to *Sync problem* with Shopify's own words, and the home screen offers *Try again* and *Reconnect*. Existing orders are kept, and upserts mean nothing is imported twice.
+13. **How do you stop double actions?** Outbox rows are unique per (kind, order); Shopify tag results are recorded only after Shopify confirms; refunds are idempotent per order and can be decided only once (the LangGraph approval thread must be waiting); Ask SellerPilot shows a confirm step (store, change, orders) and won't re-run a finished action.
+14. **Is approval enforced on the server?** Yes. The refund path compares the amount with the store's limit in code, and above-limit or high-fraud refunds are created as `pending_approval`; only `resume_refund` on a waiting thread can change them.
+
 **Engineering**
 9. **How do you test non-deterministic agents?** MockLLM and scripted LLMs for exact edge cases (hallucinated amounts, invalid JSON, malicious SQL, AI outages), unit tests for every scoring rule, an end-to-end UI smoke test, and scenario evals with a real model.
 10. **How would you scale it?** Postgres with row-level security or schema-per-tenant, a Qdrant cluster with a collection per tenant, a worker queue for imports and nightly analytics, a Redis rate limiter, per-store JWT auth, and webhooks from Shopify/ONDC instead of CSV.
@@ -61,12 +72,13 @@ Know this well enough to draw the architecture from memory and open any file whe
 ---
 
 ## 6. Five-minute demo script
-1. **Overview**: "Here's what needs the owner today."
-2. **COD risk**: Ravi's ₹4,499 order scores 90/100. Read the reasons and draft the Hindi + English WhatsApp message.
+1. **Overview**: the three status cards (store connection, what needs you, do now), then *Open* on the top item.
+2. **COD risk**: Ravi's ₹4,499 order scores 90/100. Read the reasons, prepare the WhatsApp message (saved as "draft ready, not sent", copyable), and show the 3D refusal map.
 3. **Return insights**: Running Shoes, 47% returned, all size. Draft the listing fit note.
 4. **Ask your data**: "COD refusal rate by city?" Open the SQL, then mention that "give me phone numbers" is blocked.
 5. **Customer support**: as Karan (serial returner), his ₹999 refund goes to the owner while he's told "routine check". Approve it in **Approvals**.
-6. **Store setup**: create Kalamkari Kraft from the sample in 30 seconds. Its rules (15 days, ₹2,500 limit, beauty non-returnable) apply immediately, and its data is isolated.
+6. **Ask SellerPilot**: "Which COD orders are risky?" → the confirm card lists the store, the change and the orders.
+7. **Store setup**: show the one-click Shopify connect box, then create Kalamkari Kraft from the CSV sample in 30 seconds. Its rules (15 days, ₹2,500 limit, beauty non-returnable) apply immediately, and its data is isolated.
 
 ## 7. Make it yours
 - Run with a free Groq key and record real eval numbers.
