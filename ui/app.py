@@ -346,7 +346,9 @@ h1, h2, h3, .ph h1 {font-family:'Archivo', system-ui, sans-serif !important; fon
     linear-gradient(160deg, rgba(30,30,70,.85), rgba(14,15,38,.92));
   border: 1px solid rgba(255,255,255,.14); box-shadow: 0 40px 90px -40px rgba(76,60,255,.6);}
 .hero:after {background: none;}
-.hero h1, .ask h1 {font-size: 2.6rem; letter-spacing: -0.035em;}
+.hero h1, .ask h1 {font-size: clamp(1.9rem, 3.2vw, 2.6rem); letter-spacing: -0.035em;
+  word-break: normal !important; overflow-wrap: normal !important; hyphens: none;}
+.hero.big h1 {font-size: clamp(2.1rem, 3.6vw, 2.9rem) !important;}
 .hero .stake .n, .hero .facts div b {background: linear-gradient(90deg, #FFB347, #FF7A1A 55%, #A78BFA);
   -webkit-background-clip: text; background-clip: text; color: transparent;}
 .hero .stake .s b {color:#6EE7B7;}
@@ -571,6 +573,46 @@ def orders_chart(monthly: list[dict]) -> None:
 
 def user_id() -> str | None:
     return st.session_state.get("user_id")
+
+
+SESSION_COOKIE = "sp_session"
+
+
+def remember(uid: str) -> None:
+    """Sign the seller in for this tab and keep them signed in for 30 days on this browser."""
+    st.session_state["user_id"] = uid
+    try:
+        st.session_state["_set_cookie"] = backend.new_session(uid)
+    except Exception:  # noqa: BLE001 - signing in still works for this tab
+        pass
+
+
+def cookie_script() -> None:
+    """Writes or clears the sign-in cookie in the browser (Streamlit can read cookies but not set them)."""
+    tok = st.session_state.pop("_set_cookie", None)
+    clear = st.session_state.pop("_clear_cookie", False)
+    if not tok and not clear:
+        return
+    val, age = (tok, 30 * 86400) if tok else ("", 0)
+    st.html(f"<script>document.cookie='{SESSION_COOKIE}={val}; Path=/; Max-Age={age}; SameSite=Lax'"
+            "+(location.protocol==='https:'?'; Secure':'');</script>", unsafe_allow_javascript=True, width="content")
+
+
+def restore_session() -> None:
+    """A refresh or a new tab: sign the seller back in from their browser's cookie."""
+    if user_id() or backend.mode == "api" or st.session_state.get("_signed_out"):
+        return
+    try:
+        tok = st.context.cookies.get(SESSION_COOKIE)
+    except Exception:  # noqa: BLE001
+        tok = None
+    if not tok:
+        return
+    u = backend.session_user(tok)
+    if u:
+        st.session_state["user_id"] = u["user_id"]
+    else:
+        st.session_state["_clear_cookie"] = True  # expired or signed out elsewhere
 
 
 def current_user() -> dict | None:
@@ -1666,7 +1708,7 @@ def account() -> None:
                     except ValueError as err:
                         st.error(str(err))
                     else:
-                        st.session_state["user_id"] = u["user_id"]
+                        remember(u["user_id"])
                         go("setup")
                         st.rerun()
             with tab_in, st.form("login"):
@@ -1684,7 +1726,8 @@ def account() -> None:
                     elif u is None:
                         st.error("That email and password don't match.")
                     else:
-                        st.session_state["user_id"] = u["user_id"]
+                        remember(u["user_id"])
+                        st.session_state.pop("_signed_out", None)
                         own = [x for x in backend.stores(u["user_id"]) if x.get("owner_id") == u["user_id"]]
                         go("overview", **({"switch_store": own[0]["store_id"]} if own else {}))
                         st.rerun()
@@ -1711,8 +1754,14 @@ def account() -> None:
     plan_cards(user)
     st.write("")
     if st.button("Log out", icon=":material/logout:"):
+        try:
+            backend.end_session(st.context.cookies.get(SESSION_COOKIE))
+        except Exception:  # noqa: BLE001
+            pass
         for k in ("user_id", "store", "meta"):
             st.session_state.pop(k, None)
+        st.session_state["_clear_cookie"] = True
+        st.session_state["_signed_out"] = True  # don't sign back in from the old cookie before it's cleared
         st.rerun()
 
 
@@ -2072,6 +2121,13 @@ def order_detail(oid: str) -> None:
                 st.rerun()
             if st.button("Cancel order", key=f"cx_{oid}", width="stretch"):
                 backend.set_stage(store, oid, "cancelled")
+                st.rerun()
+            st.divider()
+            sure = st.checkbox("Delete it for good (a test or duplicate order)", key=f"delok_{oid}")
+            if st.button("Delete order", key=f"del_{oid}", width="stretch", icon=":material/delete:", disabled=not sure):
+                backend.delete_order(store, oid)
+                st.session_state["_flash"] = ("success", f"Deleted {oid}.")
+                st.session_state.pop("ord_pick", None)
                 st.rerun()
         wa_buttons(o)
         if o.get("events"):
@@ -2475,7 +2531,7 @@ def shopify_return() -> None:
     except Exception as err:  # noqa: BLE001
         st.session_state["_flash"] = ("warning", str(err))
         return
-    st.session_state["user_id"] = r["user_id"]
+    remember(r["user_id"])
     st.session_state["_switch_store"] = r["store_id"]
     st.session_state["_goto"] = "overview"
     rep = r.get("sync") or {}
@@ -2491,9 +2547,60 @@ if st.query_params.get("order") and backend.mode != "api":
     order_view(st.query_params.get("order"))
     st.stop()
 shopify_return()
+restore_session()
 if user_id() and current_user() is None:
     st.session_state.pop("user_id", None)
 visitor = backend.mode != "api" and not user_id() and not backend.show_demo
+
+def legal() -> None:
+    header("Privacy and terms", "Plain words about what SellerPilot keeps, why, and what you agree to. "
+           "Last updated 9 December 2026.")
+    priv, terms = st.tabs(["Privacy", "Terms of use"])
+    with priv:
+        st.markdown(f"""
+**What we keep.** Your account (name, email and a scrypt hash of your password, never the password itself), and
+for each of your stores the orders you add or import: customer names, phone numbers, delivery addresses, items,
+amounts, payment and delivery status. If you connect Shopify or WooCommerce, we keep the access key for it,
+encrypted.
+
+**Why.** Only to run SellerPilot for you: to show and track your orders, score cash-on-delivery risk, prepare
+WhatsApp messages and tracking links. We don't sell data, show ads, or use your customers' details for anything
+else.
+
+**Who can see it.** Only you, signed in to your account. Your customers can see one order each, through the
+tracking link you send them (first name, item, amount and status; never the address or phone number).
+
+**AI.** When the AI is on, the chat text you paste is sent to the AI provider (Groq) to read it into an order.
+Nothing is saved there by SellerPilot.
+
+**Where it's stored.** On the app's server and, for backups, in a Postgres database (Neon). Connections use
+HTTPS.
+
+**Cookies.** One cookie keeps you signed in for 30 days on your browser. Log out to remove it. No tracking or
+advertising cookies.
+
+**Your choices.** You can delete any order (Orders → More → Delete order), disconnect a website, or ask us to delete
+your account and all its stores by opening an issue on [GitHub]({GITHUB_URL}/issues).
+""")
+    with terms:
+        st.markdown("""
+**The service.** SellerPilot helps you track orders and prepares messages. It never sends WhatsApp messages,
+takes payments, issues refunds or changes your website by itself; you do those, and you check what the AI fills in.
+
+**Your customers' data.** You confirm that your customers shared their details with you to get their order, and
+you use SellerPilot only to fulfil and support those orders.
+
+**Fair use.** Don't use SellerPilot for spam, fake orders, or anything unlawful. We may suspend accounts that do.
+
+**Plans.** The Free plan has the limits shown under Plans & account. Paid plans and trials show their price and
+limits before you choose them.
+
+**No guarantee.** COD risk scores and AI-read orders are guidance, not certainty. SellerPilot is provided as is,
+and we aren't liable for losses from orders, deliveries or decisions made with it.
+
+**Changes.** We'll show the date at the top when these terms change.
+""")
+
 
 PAGES = {
     "home": ("Home", ":material/home:", landing),
@@ -2511,8 +2618,9 @@ PAGES = {
     "setup": ("Channels & setup", ":material/storefront:", setup),
     "account": ("Plans & account", ":material/account_circle:", account),
     "how": ("How it works", ":material/schema:", how),
+    "legal": ("Privacy and terms", ":material/policy:", legal),
 }
-visible = ["home", "account", "how"] if visitor else [k for k in PAGES if k != "home"]
+visible = ["home", "account", "how", "legal"] if visitor else [k for k in PAGES if k != "home"]
 default = visible[0]
 pages = {k: st.Page(PAGES[k][2], title=PAGES[k][0], icon=PAGES[k][1], default=k == default,
                     **({} if k == default else {"url_path": k})) for k in visible}
@@ -2562,8 +2670,10 @@ with st.sidebar:
     st.markdown(f'<div class="mode {"live" if live else "demo"}" style="margin-top:14px"><i></i>'
                 f'{"AI: " + esc(health["model"]) if live else "AI in basic mode"}</div>', unsafe_allow_html=True)
     st.caption(f"[Code on GitHub]({GITHUB_URL})")
+    st.page_link(pages["legal"], label="Privacy and terms", icon=":material/policy:")
 
 flash = st.session_state.pop("_flash", None)
 if flash:
     getattr(st, flash[0])(flash[1], icon=":material/check_circle:" if flash[0] == "success" else ":material/info:")
+cookie_script()  # after any page switch, so the browser actually receives it
 current.run()

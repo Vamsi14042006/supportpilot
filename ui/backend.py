@@ -111,6 +111,12 @@ class LocalBackend:
         self.reg.persist()
         return o
 
+    def delete_order(self, store, order_id):
+        from supportpilot import tracker
+        ok = tracker.delete_order(self._db(store), order_id)
+        self.reg.persist()
+        return ok
+
     def store_setting(self, store, key, default=""):
         from supportpilot import tracker
         return tracker.setting(self._db(store), key, default)
@@ -322,6 +328,18 @@ class LocalBackend:
     def user(self, user_id):
         return self.accounts.get(user_id)
 
+    def new_session(self, user_id):
+        tok = self.accounts.new_session(user_id)
+        self.reg.persist()  # survives a restart of the free host
+        return tok
+
+    def session_user(self, token):
+        return self.accounts.session_user(token)
+
+    def end_session(self, token):
+        self.accounts.end_session(token)
+        self.reg.persist()
+
     def start_trial(self, user_id, plan="growth"):
         user = self.accounts.start_trial(user_id, plan)
         self.reg.persist()
@@ -452,7 +470,7 @@ STORE_METHODS = {
     "cod_queue", "cod_message", "insights", "listing_fix", "ask", "trends", "store_status", "order_actions",
     "prepare_cod_draft", "tracker_summary", "tracker_orders", "tracker_order", "payments_due", "extract_order",
     "add_order", "set_stage", "set_payment", "store_setting", "set_store_setting", "tracking_link",
-    "extract_many", "order_link", "disable_order_link",
+    "extract_many", "order_link", "disable_order_link", "delete_order",
 }
 
 
@@ -491,7 +509,8 @@ class HttpBackend:
     tracker_summary = tracker_orders = tracker_order = payments_due = extract_order = add_order = _no_accounts
     set_stage = set_payment = store_setting = set_store_setting = tracking_link = public_track = _no_accounts
     extract_many = order_link = disable_order_link = public_order_form = public_place_order = _no_accounts
-    woo_key_page = woo_connect = _no_accounts
+    delete_order = _no_accounts
+    woo_key_page = woo_connect = new_session = session_user = end_session = _no_accounts
     show_demo = True
 
     def order_count(self, store):
