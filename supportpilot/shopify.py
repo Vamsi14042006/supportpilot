@@ -33,6 +33,9 @@ query Orders($first: Int!, $query: String, $after: String) {
     }
   }
 }"""
+# product type needs the read_products scope, which SellerPilot doesn't ask for; without it Shopify refuses the whole
+# query, so sync falls back to this version (category becomes "general")
+ORDERS_QUERY_BASIC = ORDERS_QUERY.replace(" product { productType }", "")
 
 
 class ShopifyError(RuntimeError):
@@ -152,6 +155,7 @@ class ShopifyClient:
         self.http = http or httpx.Client(timeout=20)
         self._token, self._expires = None, 0.0
         self._lock = threading.Lock()
+        self._basic = False  # True once Shopify refused the product-type field (no read_products scope)
 
     def token(self) -> str:
         with self._lock:
@@ -183,12 +187,21 @@ class ShopifyClient:
         return body["data"]
 
     def orders(self, since: str | None = None, limit: int = 250) -> list[dict]:
+        try:
+            return self._orders(since, limit)
+        except ShopifyError as err:
+            if self._basic or err.kind != "scope" or "product" not in str(err).lower():
+                raise
+            self._basic = True
+            return self._orders(since, limit)
+
+    def _orders(self, since: str | None, limit: int) -> list[dict]:
         q = f"updated_at:>'{since}'" if since else None
         out, after = [], None
         while len(out) < limit:
             r = self.http.post(f"https://{self.shop}/admin/api/{API_VERSION}/graphql.json",
                                headers={"X-Shopify-Access-Token": self.token()},
-                               json={"query": ORDERS_QUERY, "variables": {"first": min(50, limit - len(out)),
+                               json={"query": ORDERS_QUERY_BASIC if self._basic else ORDERS_QUERY, "variables": {"first": min(50, limit - len(out)),
                                                                            "query": q, "after": after}})
             if r.status_code in (401, 402, 403, 404, 423):
                 raise explain(_body_errors(r), r.status_code)
