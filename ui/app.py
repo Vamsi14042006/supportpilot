@@ -575,44 +575,66 @@ def user_id() -> str | None:
     return st.session_state.get("user_id")
 
 
-SESSION_COOKIE = "sp_session"
+# Remembered sign-in. Streamlit Community Cloud strips cookies before they reach the app, so the browser keeps
+# a random token in localStorage and a tiny component hands it to the server over the app's own connection.
+_KEEPER_JS = """
+export default function(component) {
+  const { data, setStateValue } = component;
+  const K = 'sp_session';
+  let t = '';
+  try {
+    if (data && data.set) localStorage.setItem(K, data.set);
+    if (data && data.clear) localStorage.removeItem(K);
+    t = localStorage.getItem(K) || '';
+  } catch (e) {}
+  setStateValue('token', t);
+}
+"""
+_keeper = st.components.v2.component("sp_session_keeper", js=_KEEPER_JS)
+
+
+def _stored_token() -> str:
+    state = st.session_state.get("sp_keeper") or {}
+    try:
+        return state.get("token") or ""
+    except AttributeError:
+        return getattr(state, "token", "") or ""
 
 
 def remember(uid: str) -> None:
     """Sign the seller in for this tab and keep them signed in for 30 days on this browser."""
     st.session_state["user_id"] = uid
+    st.session_state.pop("_signed_out", None)
     try:
-        st.session_state["_set_cookie"] = backend.new_session(uid)
+        st.session_state["_keep_set"] = backend.new_session(uid)
     except Exception:  # noqa: BLE001 - signing in still works for this tab
         pass
 
 
-def cookie_script() -> None:
-    """Writes or clears the sign-in cookie in the browser (Streamlit can read cookies but not set them)."""
-    tok = st.session_state.pop("_set_cookie", None)
-    clear = st.session_state.pop("_clear_cookie", False)
-    if not tok and not clear:
+def session_keeper() -> None:
+    """Mount the token keeper once per run: saves a new token, clears it on log out, and reports it back."""
+    if backend.mode == "api":
         return
-    val, age = (tok, 30 * 86400) if tok else ("", 0)
-    st.html(f"<script>document.cookie='{SESSION_COOKIE}={val}; Path=/; Max-Age={age}; SameSite=Lax'"
-            "+(location.protocol==='https:'?'; Secure':'');</script>", unsafe_allow_javascript=True, width="content")
+    data = {}
+    if st.session_state.get("_keep_set"):
+        data = {"set": st.session_state.pop("_keep_set")}
+    elif st.session_state.pop("_keep_clear", False):
+        data = {"clear": True}
+    _keeper(data=data, key="sp_keeper", on_token_change=lambda: None)
 
 
 def restore_session() -> None:
-    """A refresh or a new tab: sign the seller back in from their browser's cookie."""
+    """A refresh or a new tab: sign the seller back in from the token their browser kept."""
     if user_id() or backend.mode == "api" or st.session_state.get("_signed_out"):
         return
-    try:
-        tok = st.context.cookies.get(SESSION_COOKIE)
-    except Exception:  # noqa: BLE001
-        tok = None
+    tok = _stored_token()
     if not tok:
         return
     u = backend.session_user(tok)
     if u:
         st.session_state["user_id"] = u["user_id"]
     else:
-        st.session_state["_clear_cookie"] = True  # expired or signed out elsewhere
+        st.session_state["_keep_clear"] = True  # expired or signed out elsewhere
 
 
 def current_user() -> dict | None:
@@ -1727,7 +1749,6 @@ def account() -> None:
                         st.error("That email and password don't match.")
                     else:
                         remember(u["user_id"])
-                        st.session_state.pop("_signed_out", None)
                         own = [x for x in backend.stores(u["user_id"]) if x.get("owner_id") == u["user_id"]]
                         go("overview", **({"switch_store": own[0]["store_id"]} if own else {}))
                         st.rerun()
@@ -1755,13 +1776,13 @@ def account() -> None:
     st.write("")
     if st.button("Log out", icon=":material/logout:"):
         try:
-            backend.end_session(st.context.cookies.get(SESSION_COOKIE))
+            backend.end_session(_stored_token())
         except Exception:  # noqa: BLE001
             pass
         for k in ("user_id", "store", "meta"):
             st.session_state.pop(k, None)
-        st.session_state["_clear_cookie"] = True
-        st.session_state["_signed_out"] = True  # don't sign back in from the old cookie before it's cleared
+        st.session_state["_keep_clear"] = True
+        st.session_state["_signed_out"] = True  # don't sign back in from the old token before it's cleared
         st.rerun()
 
 
@@ -2576,8 +2597,8 @@ Nothing is saved there by SellerPilot.
 **Where it's stored.** On the app's server and, for backups, in a Postgres database (Neon). Connections use
 HTTPS.
 
-**Cookies.** One cookie keeps you signed in for 30 days on your browser. Log out to remove it. No tracking or
-advertising cookies.
+**Staying signed in.** Your browser keeps one random sign-in code for 30 days, so you don't have to log in on every
+visit. Log out to remove it. No tracking or advertising cookies.
 
 **Your choices.** You can delete any order (Orders → More → Delete order), disconnect a website, or ask us to delete
 your account and all its stores by opening an issue on [GitHub]({GITHUB_URL}/issues).
@@ -2675,5 +2696,5 @@ with st.sidebar:
 flash = st.session_state.pop("_flash", None)
 if flash:
     getattr(st, flash[0])(flash[1], icon=":material/check_circle:" if flash[0] == "success" else ":material/info:")
-cookie_script()  # after any page switch, so the browser actually receives it
+session_keeper()  # after any page switch, so the browser actually receives it
 current.run()
