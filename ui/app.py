@@ -37,7 +37,20 @@ load_secrets_into_env()
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-6.1"
+def _code_fingerprint() -> str:
+    """Changes whenever the backend code changes, so a redeploy never reuses a backend object built from old code
+    (Streamlit Cloud keeps cached objects across code updates)."""
+    import hashlib
+    h = hashlib.sha1()
+    for f in sorted([ROOT / "ui" / "backend.py", *(ROOT / "supportpilot").glob("*.py")]):
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:10]
+
+
+APP_VERSION = "sellerpilot-6.2-" + _code_fingerprint()
 
 # ---------------------------------------------------------------- design tokens
 INK, MUTED, GRID = "#F3F2FF", "#B9B7D9", "#262844"
