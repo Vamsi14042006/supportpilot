@@ -56,12 +56,23 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+MAX_FAILED_LOGINS, LOCK_SECONDS = 5, 15 * 60
+
+
+class LockedError(PermissionError):
+    """Too many wrong passwords in a row: the account is locked for a few minutes (stops password guessing)."""
+
+
 class Accounts:
     def __init__(self, db: Database):
         self.db = db
         db.execute("CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, "
                    "pw_hash TEXT, plan TEXT DEFAULT 'free', trial_plan TEXT, trial_ends TEXT, "
                    "created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        cols = {r["name"] for r in db.query("PRAGMA table_info(users)")}
+        if "failed_logins" not in cols:
+            db.execute("ALTER TABLE users ADD COLUMN failed_logins INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE users ADD COLUMN locked_until REAL DEFAULT 0")
 
     # ---------------------------------------------------------------- sign up / log in
     def signup(self, email: str, name: str, password: str) -> dict:
@@ -86,7 +97,18 @@ class Accounts:
         if not row:
             hash_password(password)  # same work either way, so timing doesn't reveal which emails exist
             return None
-        return self.get(row["user_id"]) if verify_password(password, row["pw_hash"]) else None
+        import time
+        if (row.get("locked_until") or 0) > time.time():
+            mins = int(((row["locked_until"] or 0) - time.time()) // 60) + 1
+            raise LockedError(f"Too many wrong passwords. Try again in {mins} minute{'s' if mins > 1 else ''}.")
+        if verify_password(password, row["pw_hash"]):
+            self.db.execute("UPDATE users SET failed_logins=0, locked_until=0 WHERE user_id=?", (row["user_id"],))
+            return self.get(row["user_id"])
+        fails = (row.get("failed_logins") or 0) + 1
+        lock = time.time() + LOCK_SECONDS if fails >= MAX_FAILED_LOGINS else 0
+        self.db.execute("UPDATE users SET failed_logins=?, locked_until=? WHERE user_id=?",
+                        (0 if lock else fails, lock, row["user_id"]))
+        return None
 
     def get(self, user_id: str) -> dict | None:
         row = self.db.one("SELECT user_id, email, name, plan, trial_plan, trial_ends, created_at FROM users "

@@ -224,14 +224,18 @@ def execute(reg, store_id: str, action: dict) -> str:
     svc, store = reg.service(store_id), reg.get(store_id)
     db = svc.db
     if kind == "tag_orders":
-        ok, failed = [], []
+        ok, failed, why = [], [], ""
         for oid in a["order_ids"]:
             try:
                 reg.tag_order(store_id, oid, ["cod-verify"])
                 ok.append(oid)
-            except Exception:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001
                 failed.append(oid)
-        msg = f"Tagged {len(ok)} order{'s' if len(ok) != 1 else ''} in Shopify" + (f"; couldn't tag {', '.join(failed)}" if failed else "")
+                why = why or str(err)
+        if not ok:  # nothing happened: say so, never report success
+            raise RuntimeError(f"Nothing was tagged. {why}")
+        msg = f"Tagged {len(ok)} order{'s' if len(ok) != 1 else ''} in Shopify" + (
+            f". Couldn't tag {', '.join(failed)}: {why}" if failed else "")
     elif kind == "queue_cod":
         by_id = {o["order_id"]: o for o in cod_queue(db)}
         n = sum(automations.queue_message(db, "cod_confirm", oid, by_id[oid].get("customer_name") or "", by_id[oid]["phone"],

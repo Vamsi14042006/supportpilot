@@ -63,9 +63,31 @@ def activity(db: Database, limit: int = 30) -> list[dict]:
 
 def outbox(db: Database, status: str | None = "ready") -> list[dict]:
     ensure(db)
+    # 'tagged' rows only remember Shopify writes; they are not messages
     if status:
-        return db.query("SELECT * FROM outbox WHERE status=? ORDER BY id DESC", (status,))
-    return db.query("SELECT * FROM outbox ORDER BY id DESC LIMIT 100")
+        return db.query("SELECT * FROM outbox WHERE status=? AND kind != 'tagged' ORDER BY id DESC", (status,))
+    return db.query("SELECT * FROM outbox WHERE kind != 'tagged' ORDER BY id DESC LIMIT 100")
+
+
+def order_actions(db: Database) -> dict[str, dict]:
+    """What has already happened to each order: tags confirmed by Shopify, WhatsApp drafts and their status."""
+    ensure(db)
+    out: dict[str, dict] = {}
+    for r in db.query("SELECT kind, ref, status, message FROM outbox WHERE kind IN ('tagged','cod_confirm')"):
+        oid = r["ref"].split(":", 1)[1]
+        if r["kind"] == "tagged":
+            out.setdefault(oid, {})["tagged"] = r["message"] or "cod-verify"
+        else:
+            out.setdefault(oid, {})["draft"] = r["status"]
+    return out
+
+
+def last_result(db: Database, key: str) -> dict | None:
+    """Latest activity line for one automation, for its status card."""
+    ensure(db)
+    pat = {"cod_tag_high": "%tag%", "cod_whatsapp": "%confirmation%", "cart_recovery": "%cart%"}[key]
+    return db.one("SELECT text, kind, created_at FROM activity WHERE kind IN ('automation','failed','shopify') "
+                  "AND text LIKE ? ORDER BY id DESC LIMIT 1", (pat,))
 
 
 def queue_message(db: Database, kind: str, ref: str, customer: str, phone: str, message: str,

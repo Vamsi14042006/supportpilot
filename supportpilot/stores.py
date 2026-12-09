@@ -40,6 +40,11 @@ DEFAULT_POLICY = ("Returns are accepted within 7 days of delivery for unused ite
                   "items cannot be returned.")
 
 
+def _ts(iso: str) -> float:
+    from datetime import datetime
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
 def shopify_app() -> tuple[str, str]:
     """SellerPilot's own Shopify app (set once by the operator, never by sellers)."""
     return os.getenv("SHOPIFY_CLIENT_ID", "").strip(), os.getenv("SHOPIFY_CLIENT_SECRET", "").strip()
@@ -169,14 +174,24 @@ class StoreRegistry:
 
     # ---------------------------------------------------------------- live connections (Shopify)
     def _fernet(self):
-        from cryptography.fernet import Fernet
-        key = os.getenv("SECRET_KEY", "").strip()
-        if not key:  # no app secret configured: keep a generated one (encrypts at rest; set SECRET_KEY in production)
-            row = self.meta.one("SELECT value FROM settings WHERE key='fernet'")
-            key = row["value"] if row else secrets.token_urlsafe(32)
-            if not row:
-                self.meta.execute("INSERT INTO settings VALUES ('fernet', ?)", (key,))
-        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
+        """Encrypts Shopify tokens at rest. SECRET_KEY (kept in the host's secrets, not the database) is used when
+        set; a key generated earlier and stored in the database still decrypts old data, so adding SECRET_KEY
+        later breaks nothing (new writes use SECRET_KEY)."""
+        from cryptography.fernet import Fernet, MultiFernet
+
+        def make(k: str) -> Fernet:
+            return Fernet(base64.urlsafe_b64encode(hashlib.sha256(k.encode()).digest()))
+        row = self.meta.one("SELECT value FROM settings WHERE key='fernet'")
+        env = os.getenv("SECRET_KEY", "").strip()
+        if env:
+            return MultiFernet([make(env)] + ([make(row["value"])] if row else []))
+        key = row["value"] if row else secrets.token_urlsafe(32)
+        if not row:
+            self.meta.execute("INSERT INTO settings VALUES ('fernet', ?)", (key,))
+        return MultiFernet([make(key)])
+
+    def secret_key_set(self) -> bool:
+        return bool(os.getenv("SECRET_KEY", "").strip())
 
     def connection(self, store_id: str) -> dict | None:
         """Public view of a store's live connection (never includes the secret)."""
@@ -286,10 +301,55 @@ class StoreRegistry:
 
     def tag_order(self, store_id: str, order_id: str, tags: list[str]) -> list[str]:
         from .shopify import ShopifyError, tag_order
+        from . import automations
         client = self._client(store_id)
+        db = self.service(store_id).db
         if client is None:
-            raise ShopifyError("Connect this store to Shopify first.")
-        return tag_order(client, order_id, tags)
+            automations.log(db, "failed", f"Couldn't tag {order_id}: the store isn't connected to Shopify")
+            raise ShopifyError("Connect this store to Shopify first.", "auth")
+        try:
+            out = tag_order(client, order_id, tags)
+        except ShopifyError as err:
+            automations.log(db, "failed", f"Couldn't tag {order_id} in Shopify: {err}")
+            raise
+        # remember it: the COD queue shows "Tagged in Shopify" only after Shopify confirmed the write
+        automations.queue_message(db, "tagged", order_id, "", "", ", ".join(tags), None)
+        automations.log(db, "shopify", f"Tagged {order_id} in Shopify: {', '.join(tags)}")
+        self.persist()
+        return out
+
+    def status(self, store_id: str) -> dict:
+        """One answer to "is my store connected and is the data fresh?" with the next step to take."""
+        meta = self.get(store_id) or {}
+        conn = self.connection(store_id)
+        n = self.service(store_id).db.one("SELECT COUNT(*) AS n FROM orders")["n"]
+        base = {"orders": n, "shop": conn["shop"] if conn else None,
+                "last_sync": conn.get("last_sync") if conn else None}
+        if meta.get("is_demo"):
+            return base | {"state": "sample", "label": "Sample data", "detail": "A demo store with made-up orders.",
+                           "action": None}
+        if not conn:
+            if n:
+                return base | {"state": "csv", "label": "Orders added by you", "detail": f"{n} orders added here or "
+                               "from a file. Connect a website to bring orders in automatically.", "action": None}
+            return base | {"state": "disconnected", "label": "Not connected",
+                           "detail": "Connect Shopify to bring in your orders.", "action": "setup"}
+        if conn.get("last_status") not in (None, "ok"):
+            return base | {"state": "error", "label": "Sync problem", "detail": conn["last_status"],
+                           "action": "setup"}
+        if not conn.get("last_sync"):
+            return base | {"state": "connecting", "label": "Connecting", "detail": "First import is starting.",
+                           "action": None}
+        age = (time.time() - _ts(conn["last_sync"])) / 60
+        if n == 0:
+            return base | {"state": "empty", "label": "Connected, no orders yet", "detail": f"Connected to "
+                           f"{conn['shop']}. Your store has no orders yet; new ones appear within 30 seconds.",
+                           "action": None}
+        if age > 15:
+            return base | {"state": "stale", "label": "Not synced recently", "detail": f"Last successful sync "
+                           f"{int(age)} minutes ago. Open SellerPilot to resume, or press Sync now.", "action": "setup"}
+        return base | {"state": "ok", "label": "Live", "detail": f"Connected to {conn['shop']}. {n} orders.",
+                       "action": None}
 
     def disconnect(self, store_id: str) -> None:
         self.meta.execute("DELETE FROM connections WHERE store_id=?", (store_id,))
@@ -336,8 +396,9 @@ class StoreRegistry:
             return []
         try:
             carts = self.carts(store_id) if on["cart_recovery"] else None
-        except Exception:  # noqa: BLE001 - carts are best-effort; orders still get handled
+        except Exception as err:  # noqa: BLE001 - carts are best-effort; orders still get handled
             carts = None
+            automations.log(self.service(store_id).db, "failed", f"Couldn't read abandoned carts: {err}")
         return automations.run(self, store_id, carts)
 
     def reset_demo(self) -> None:

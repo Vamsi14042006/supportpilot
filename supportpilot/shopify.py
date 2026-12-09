@@ -36,6 +36,31 @@ query Orders($first: Int!, $query: String, $after: String) {
 
 
 class ShopifyError(RuntimeError):
+    """kind: 'protected_data' | 'scope' | 'auth' | 'not_found' | 'other'. The message is seller-readable and keeps
+    Shopify's own words at the end, so nothing is hidden."""
+
+    def __init__(self, message: str, kind: str = "other"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def explain(errors, status: int | None = None) -> ShopifyError:
+    """Turn a Shopify API error into a plain-language ShopifyError with a recovery hint."""
+    raw = str(errors)[:300]
+    low = raw.lower()
+    if status in (401,) or "invalid api key or access token" in low:
+        return ShopifyError("Shopify no longer accepts SellerPilot's access (the app was removed or the access "
+                            "expired). Reconnect the store with Connect with Shopify.", "auth")
+    if "not approved to" in low or "protected customer data" in low:
+        return ShopifyError("Shopify is withholding order and customer details from this app (protected customer "
+                            "data). The app owner must finish Shopify's identity check and choose the app's "
+                            f"distribution in the Dev Dashboard; then reconnect. Shopify said: {raw}", "protected_data")
+    if status == 403 or "access denied" in low or "required access" in low or "scope" in low:
+        return ShopifyError("SellerPilot doesn't have permission for this in Shopify (access scopes read_orders, "
+                            f"write_orders, read_customers). Reconnect to grant it. Shopify said: {raw}", "scope")
+    if status == 404:
+        return ShopifyError("Shopify store not found. Check the .myshopify.com address.", "not_found")
+    return ShopifyError(f"Shopify said: {raw}", "other")
     """Something the seller can fix (wrong shop, wrong credentials, missing scope); message says what."""
 
 
@@ -106,6 +131,13 @@ def map_order(o: dict) -> dict:
     }
 
 
+def _body_errors(r) -> str:
+    try:
+        return str(r.json().get("errors") or r.text)
+    except ValueError:
+        return r.text[:300]
+
+
 class ShopifyClient:
     def __init__(self, shop: str, client_id: str, client_secret: str, http: httpx.Client | None = None):
         self.shop = normalise_shop(shop)
@@ -135,14 +167,12 @@ class ShopifyClient:
         r = self.http.post(f"https://{self.shop}/admin/api/{API_VERSION}/graphql.json",
                            headers={"X-Shopify-Access-Token": self.token()},
                            json={"query": query, "variables": variables})
+        if r.status_code in (401, 402, 403, 404, 423):
+            raise explain(_body_errors(r), r.status_code)
         r.raise_for_status()
         body = r.json()
         if body.get("errors"):
-            msg = str(body["errors"])
-            if "access" in msg.lower() or "scope" in msg.lower():
-                raise ShopifyError("The app needs the read_orders, write_orders and read_customers access scopes "
-                                   f"(and protected customer data access) in the Dev Dashboard. Shopify said: {msg[:300]}")
-            raise ShopifyError(f"Shopify said: {msg[:200]}")
+            raise explain(body["errors"])
         return body["data"]
 
     def orders(self, since: str | None = None, limit: int = 250) -> list[dict]:
@@ -153,14 +183,12 @@ class ShopifyClient:
                                headers={"X-Shopify-Access-Token": self.token()},
                                json={"query": ORDERS_QUERY, "variables": {"first": min(50, limit - len(out)),
                                                                            "query": q, "after": after}})
+            if r.status_code in (401, 402, 403, 404, 423):
+                raise explain(_body_errors(r), r.status_code)
             r.raise_for_status()
             body = r.json()
             if body.get("errors"):
-                msg = str(body["errors"])
-                if "access" in msg.lower() or "scope" in msg.lower():
-                    raise ShopifyError("The app needs the read_orders and read_customers access scopes (and "
-                                       f"protected customer data access) in the Dev Dashboard. Shopify said: {msg[:300]}")
-                raise ShopifyError(f"Shopify said: {msg[:200]}")
+                raise explain(body["errors"])
             page = body["data"]["orders"]
             out.extend(page["nodes"])
             if not page["pageInfo"]["hasNextPage"]:
