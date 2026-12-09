@@ -153,3 +153,14 @@ def test_bad_storage_link_does_not_crash(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
     r = reg(tmp_path)                       # unreachable database: app still starts, just without saving
     assert r.snapshots is None and r.get(DEMO_ID)
+
+
+def test_login_locks_after_five_wrong_passwords():
+    from supportpilot.accounts import Accounts, LockedError
+    from supportpilot.db import Database
+    acc = Accounts(Database(":memory:"))
+    acc.signup("lock@example.test", "Lock", "rightpass123")
+    for _ in range(5):
+        assert acc.login("lock@example.test", "wrong-pass") is None
+    with pytest.raises(LockedError):
+        acc.login("lock@example.test", "rightpass123")  # even the right password waits out the lock

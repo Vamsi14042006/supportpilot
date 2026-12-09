@@ -118,3 +118,11 @@ def test_expiring_token_refreshes_itself_and_is_saved(reg):
     assert r.sync(sid, force=True)["fetched"] == 1 and fake.refreshes == 1
     r._clients.clear()  # after a restart the saved, refreshed pair is used
     assert r._client(sid).tokens["refresh_token"] == "ref_b"
+
+
+def test_adding_secret_key_later_keeps_old_tokens_readable(reg, monkeypatch):
+    r, _ = reg
+    sid = r.finish_oauth(signed({"code": "good", "shop": SHOP, "state": r.oauth_state("u1")}))["store_id"]
+    monkeypatch.setenv("SECRET_KEY", "a-long-random-production-secret")
+    r._clients.clear()
+    assert r._client(sid).tokens["access_token"] == "tok_a"  # encrypted before the key existed, still readable
