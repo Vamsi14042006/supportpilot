@@ -160,3 +160,38 @@ def test_real_data_only_hides_sample_store(setup):
     reg, sid, _ = setup
     assert [s["store_id"] for s in reg.list_stores("u1", include_demo=False)] == [sid]
     assert reg.list_stores(None, include_demo=False) == []
+
+
+def test_sync_works_without_read_products_scope():
+    """Live bug (9 Dec): Shopify refused the whole order query because of product { productType }."""
+    fake = FakeShopify()
+    fake.orders = [order("#2001")]
+    seen = []
+
+    def no_products(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/graphql.json"):
+            q = json.loads(request.content)["query"]
+            seen.append("productType" in q)
+            if "productType" in q:
+                return httpx.Response(200, json={"errors": [{"message": "Access denied for product field. Required "
+                                                             "access: `read_products` access scope."}]})
+        return fake(request)
+
+    c = ShopifyClient("x-shop", "id", "shpss_good", http=httpx.Client(transport=httpx.MockTransport(no_products)))
+    got = c.orders()
+    assert [o["name"] for o in got] == ["#2001"] and seen == [True, False]
+    c.orders()
+    assert seen[-1] is False  # remembers, doesn't ask for the refused field again
+    assert map_order({**got[0], "lineItems": {"nodes": [{"title": "Kurta", "quantity": 1}]}})["category"] == "general"
+
+
+def test_other_scope_errors_still_raise():
+    def denied(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/graphql.json"):
+            return httpx.Response(200, json={"errors": [{"message": "This app is not approved to access the Order "
+                                                         "object."}]})
+        return FakeShopify()(request)
+
+    c = ShopifyClient("x-shop", "id", "shpss_good", http=httpx.Client(transport=httpx.MockTransport(denied)))
+    with pytest.raises(ShopifyError):
+        c.orders()
