@@ -6,3 +6,5 @@ storage/
 eval/report.json
 .pytest_cache/
 .streamlit/secrets.toml
+node_modules/
+landing/dist/
