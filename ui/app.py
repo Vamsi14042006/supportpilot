@@ -21,7 +21,7 @@ import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from backend import HttpBackend, LocalBackend, load_secrets_into_env  # noqa: E402
+from backend import HttpBackend, LocalBackend, ScopedBackend, load_secrets_into_env  # noqa: E402
 from scene3d import parcel_scene  # noqa: E402
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -31,18 +31,18 @@ from supportpilot.rto import whatsapp_link  # noqa: E402
 from supportpilot.shopify import ShopifyError  # noqa: E402
 
 st.set_page_config(page_title="SellerPilot · AI ops team for small sellers", page_icon="🛍️", layout="wide",
-                   initial_sidebar_state="expanded")
+                   initial_sidebar_state="auto")  # collapsed on phones, open on desktop
 load_secrets_into_env()
 
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/Vamsi14042006/supportpilot")
 DEMO = "shopverse"
-APP_VERSION = "sellerpilot-4.3"
+APP_VERSION = "sellerpilot-6.0"
 
 # ---------------------------------------------------------------- design tokens
-INK, MUTED, GRID = "#132A2C", "#5E6F70", "#E4EAE8"
-PEACOCK, MARIGOLD = "#008E99", "#C97A0A"          # chart series (validated: CVD-safe, 3:1 on white)
-BODY_FONT = "Mukta"
+INK, MUTED, GRID = "#F3F2FF", "#B9B7D9", "#262844"
+PEACOCK, MARIGOLD = "#8A76F2", "#E57126"          # chart series (validated: CVD-safe, 3:1 on #12142B)
+BODY_FONT = "IBM Plex Sans"
 
 DEMO_CUSTOMERS = {
     "C001": ("Priya Sharma", "Bengaluru", "👩🏽‍💼"), "C002": ("Rahul Verma", "Delhi", "👨🏽‍💻"),
@@ -91,176 +91,309 @@ RISK = {"high": "red", "medium": "amber", "low": "green"}
 
 CSS = """
 <style>
-.block-container {padding-top: 2.2rem; padding-bottom: 4rem; max-width: 1180px;}
+.block-container {padding-top: 3.6rem; padding-bottom: 4rem; max-width: 1180px;}
 h1, h2, h3 {letter-spacing: -0.015em;}
 
 /* sidebar brand */
 .brand {display:flex; align-items:center; gap:12px; margin: 2px 0 14px 0;}
-.brand .mark {width:38px; height:38px; border-radius:50%; background:#F2B53A; color:#0B3438; display:flex;
-  align-items:center; justify-content:center; font: 800 21px 'Bricolage Grotesque', sans-serif; flex: none;}
-.brand b {font: 750 1.25rem/1.1 'Bricolage Grotesque', sans-serif; color:#FFFFFF; display:block;}
-.brand small {color:#A9C3BF; font-size: 0.8rem;}
-.mode {display:inline-flex; align-items:center; gap:7px; font-size: 0.8rem; color:#CFE0DC; margin: 0 0 6px 0;}
+.brand .mark {width:38px; height:38px; border-radius:50%; background:#FF7A1A; color:#1E1A4D; display:flex;
+  align-items:center; justify-content:center; font: 800 21px 'Archivo', sans-serif; flex: none;}
+.brand b {font: 750 1.25rem/1.1 'Archivo', sans-serif; color:#FFFFFF; display:block;}
+.brand small {color:#8E8CB3; font-size: 0.8rem;}
+.mode {display:inline-flex; align-items:center; gap:7px; font-size: 0.8rem; color:#D4D2EE; margin: 0 0 6px 0;}
 .mode i {width:8px; height:8px; border-radius:50%; display:inline-block;}
-.mode.live i {background:#4ADE80;} .mode.demo i {background:#F2B53A;}
-.live {display:flex; align-items:center; gap:8px; font-size:0.8rem; color:#CFE0DC; background:#14474C;
-  border:1px solid #23565A; border-radius:10px; padding:7px 10px; margin: 8px 0 0 0;}
+.mode.live i {background:#4ADE80;} .mode.demo i {background:#FF7A1A;}
+.live {display:flex; align-items:center; gap:8px; font-size:0.8rem; color:#D4D2EE; background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.12); border-radius:10px; padding:7px 10px; margin: 8px 0 0 0;}
 .live i {width:8px; height:8px; border-radius:50%; background:#4ADE80; box-shadow:0 0 0 0 rgba(74,222,128,.7);
   animation: pulse 2s infinite;}
 .live.err i {background:#F87171; animation:none;}
 @keyframes pulse {0% {box-shadow:0 0 0 0 rgba(74,222,128,.6);} 70% {box-shadow:0 0 0 8px rgba(74,222,128,0);}
   100% {box-shadow:0 0 0 0 rgba(74,222,128,0);}}
 @media (prefers-reduced-motion: reduce) {.live i {animation:none;}}
-.navlabel {font-size: 0.75rem; color:#8FB0AB; margin: 14px 0 2px 2px; font-weight: 600;}
+.navlabel {font-size: 0.75rem; color:#A78BFA; margin: 14px 0 2px 2px; font-weight: 600;}
 
 /* page header */
 .ph {margin: 0 0 20px 0;}
 .ph h1 {font-size: 2.1rem; line-height: 1.15; margin: 0; padding: 0;}
-.ph p {color:#5E6F70; margin: 6px 0 0 0; font-size: 1.02rem; max-width: 68ch;}
+.ph p {color:#B9B7D9; margin: 6px 0 0 0; font-size: 1.02rem; max-width: 68ch;}
 
 /* KPI strip: one panel split by rules, not four identical cards */
-.strip {display:flex; background:#FFFFFF; border:1px solid #DCE4E2; border-radius:14px; margin: 0 0 22px 0;}
-.strip > div {flex:1 1 0; padding: 14px 20px; border-left: 1px solid #E7EDEB; min-width: 0;}
+.strip {display:flex; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:14px; margin: 0 0 22px 0;}
+.strip > div {flex:1 1 0; padding: 14px 20px; border-left: 1px solid rgba(255,255,255,.08); min-width: 0;}
 .strip > div:first-child {border-left: none;}
-.strip .l {font-size: 0.85rem; color:#5E6F70;}
-.strip .v {font: 700 1.75rem/1.2 'Bricolage Grotesque', sans-serif; color:#132A2C; margin-top: 2px;}
-.strip .v.risk {color:#B4321F;} .strip .v.good {color:#0E7A55;}
-.strip .h {font-size: 0.8rem; color:#7D8C8D;}
+.strip .l {font-size: 0.85rem; color:#B9B7D9;}
+.strip .v {font: 700 1.75rem/1.2 'Archivo', sans-serif; color:#F3F2FF; margin-top: 2px;}
+.strip .v.risk {color:#FF8A7A;} .strip .v.good {color:#6EE7B7;}
+.strip .h {font-size: 0.8rem; color:#8E8CB3;}
 @media (max-width: 760px) {
   .strip {flex-wrap: wrap;}
-  .strip > div {flex: 1 1 50%; border-left: none; border-top: 1px solid #E7EDEB;}
+  .strip > div {flex: 1 1 50%; border-left: none; border-top: 1px solid rgba(255,255,255,.08);}
   .strip > div:nth-child(-n+2) {border-top: none;}
   .ph h1 {font-size: 1.7rem;}
 }
 
 /* "needs you today" list: the one loud element on the overview */
-.todo {display:flex; align-items:center; gap:14px; background:#FFFFFF; border:1px solid #DCE4E2;
-  border-left: 5px solid #F2B53A; border-radius: 12px; padding: 12px 16px; min-height: 58px;}
-.todo .t {flex:1; font-size: 1rem; color:#132A2C; line-height: 1.35;}
-.todo .t small {display:block; color:#5E6F70; font-size: 0.85rem;}
-.todo .amt {font: 700 1.05rem 'Bricolage Grotesque', sans-serif; color:#132A2C; white-space: nowrap;}
+.todo {display:flex; align-items:center; gap:14px; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10);
+  border-left: 5px solid #FF7A1A; border-radius: 12px; padding: 12px 16px; min-height: 58px;}
+.todo .t {flex:1; font-size: 1rem; color:#F3F2FF; line-height: 1.35;}
+.todo .t small {display:block; color:#B9B7D9; font-size: 0.85rem;}
+.todo .amt {font: 700 1.05rem 'Archivo', sans-serif; color:#F3F2FF; white-space: nowrap;}
 
-.sec {font: 650 1.15rem 'Bricolage Grotesque', sans-serif; color:#132A2C; margin: 26px 0 10px 0;}
-.sub {color:#5E6F70; font-size: 0.9rem; margin: -6px 0 10px 0;}
+.sec {font: 650 1.15rem 'Archivo', sans-serif; color:#F3F2FF; margin: 26px 0 10px 0;}
+.sub {color:#B9B7D9; font-size: 0.9rem; margin: -6px 0 10px 0;}
 
 .badge {display:inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
         line-height: 22px; white-space: nowrap;}
 .badge.green {background:#E1F4EC; color:#0E6B4B;} .badge.blue {background:#E2F0F7; color:#155E85;}
 .badge.amber {background:#FCEFD6; color:#8A4B05;} .badge.red {background:#FBE4DF; color:#9B2C1A;}
-.badge.gray {background:#EDF1F0; color:#43534F;} .badge.purple {background:#ECEBFA; color:#4A3F9E;}
+.badge.gray {background:rgba(255,255,255,.08); color:#D4D2EE;} .badge.purple {background:rgba(109,92,255,.18); color:#4A3F9E;}
 
-.card {border: 1px solid #DCE4E2; border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; background:#FFFFFF;}
-[data-testid="stSidebar"] .card {background:#14474C; border-color:#23565A;}
-[data-testid="stSidebar"] .card .prod {color:#F1F7F5;} [data-testid="stSidebar"] .card .meta {color:#A9C3BF;}
-[data-testid="stSidebar"] .card .oid {color:#F2B53A;}
+.card {border: 1px solid rgba(255,255,255,.10); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; background:rgba(255,255,255,.055);}
+[data-testid="stSidebar"] .card {background:rgba(255,255,255,.06); border-color:rgba(255,255,255,.12);}
+[data-testid="stSidebar"] .card .prod {color:#F3F2FB;} [data-testid="stSidebar"] .card .meta {color:#8E8CB3;}
+[data-testid="stSidebar"] .card .oid {color:#FF7A1A;}
 .row {display:flex; justify-content: space-between; align-items:center; gap: 8px;}
-.oid {font-weight: 700; font-size: 0.85rem; color:#0B6E75;}
-.prod {font-size: 0.95rem; margin-top: 2px; color:#132A2C;}
-.meta {font-size: 0.82rem; color:#5E6F70; margin-top: 2px;}
+.oid {font-weight: 700; font-size: 0.85rem; color:#A78BFA;}
+.prod {font-size: 0.95rem; margin-top: 2px; color:#F3F2FF;}
+.meta {font-size: 0.82rem; color:#B9B7D9; margin-top: 2px;}
 .timeline {display:flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px 0;}
-.step {font-size: 0.78rem; padding: 2px 9px; border-radius: 8px; background:#EAF4F3; color:#0B4F54;}
-.meta-row {font-size: 0.82rem; color:#5E6F70; display:flex; gap: 10px; align-items:center; flex-wrap: wrap;}
-.reason {font-size: 0.88rem; color:#3A4A4C; margin: 2px 0; padding-left: 12px; position: relative;}
+.step {font-size: 0.78rem; padding: 2px 9px; border-radius: 8px; background:rgba(109,92,255,.18); color:#C4B5FD;}
+.meta-row {font-size: 0.82rem; color:#B9B7D9; display:flex; gap: 10px; align-items:center; flex-wrap: wrap;}
+.reason {font-size: 0.88rem; color:#D4D2EE; margin: 2px 0; padding-left: 12px; position: relative;}
 .reason:before {content:''; position:absolute; left:0; top:0.62em; width:5px; height:5px; border-radius:50%;
-  background:#9DB0AE;}
+  background:rgba(255,255,255,.28);}
 
 /* COD risk score block */
 .order {display:flex; gap:16px; align-items:flex-start;}
 .score {flex:none; width:74px; border-radius:12px; text-align:center; padding: 8px 0 6px 0;}
-.score b {display:block; font: 750 1.7rem/1 'Bricolage Grotesque', sans-serif;}
+.score b {display:block; font: 750 1.7rem/1 'Archivo', sans-serif;}
 .score span {font-size: 0.72rem; font-weight: 600;}
 .score.high {background:#FBE4DF; color:#9B2C1A;} .score.medium {background:#FCEFD6; color:#8A4B05;}
 .score.low {background:#E1F4EC; color:#0E6B4B;}
 .order .body {flex:1; min-width:0;}
-.order .amt {font: 700 1.3rem 'Bricolage Grotesque', sans-serif; text-align:right; white-space:nowrap;}
-.action {margin-top: 8px; font-weight: 600; font-size: 0.95rem; color:#0B4F54;}
+.order .amt {font: 700 1.3rem 'Archivo', sans-serif; text-align:right; white-space:nowrap;}
+.action {margin-top: 8px; font-weight: 600; font-size: 0.95rem; color:#C4B5FD;}
 
-.agent {background:#FFFFFF; border:1px solid #DCE4E2; border-radius:12px; padding: 14px 16px; height: 100%;}
-.agent b {font: 650 1.02rem 'Bricolage Grotesque', sans-serif;}
-.agent p {color:#5E6F70; font-size: 0.9rem; margin: 4px 0 0 0;}
+.agent {background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:12px; padding: 14px 16px; height: 100%;}
+.agent b {font: 650 1.02rem 'Archivo', sans-serif;}
+.agent p {color:#B9B7D9; font-size: 0.9rem; margin: 4px 0 0 0;}
 div[data-testid="stChatMessage"] {border-radius: 14px;}
 
 /* overview hero: peacock panel with a jaali (lattice screen) pattern */
 .hero {position:relative; overflow:hidden; border-radius:20px; padding:28px 32px; margin:0 0 22px 0; color:#FFFFFF;
-  background-color:#0B3438; background-image: JAALI; display:flex; gap:28px; align-items:flex-end;
+  background-color:#1E1A4D; background-image: JAALI; display:flex; gap:28px; align-items:flex-end;
   justify-content:space-between; flex-wrap:wrap; animation: rise .55s cubic-bezier(.2,.7,.2,1) both;}
 .hero:after {content:''; position:absolute; inset:0; pointer-events:none;
-  background: radial-gradient(120% 140% at 100% 0%, rgba(242,181,58,.18), transparent 55%);}
+  background: radial-gradient(120% 140% at 100% 0%, rgba(255,122,26,.18), transparent 55%);}
 .hero > div {position:relative; z-index:1;}
 .hero h1 {color:#FFFFFF; font-size:2.35rem; line-height:1.1; margin:0; padding:0;}
-.hero p {color:#C3D9D5; margin:8px 0 0 0; font-size:1.02rem; max-width:52ch;}
+.hero p {color:#B9B7D9; margin:8px 0 0 0; font-size:1.02rem; max-width:52ch;}
 .hero .stake {text-align:right;}
-.hero .stake .k {color:#C3D9D5; font-size:0.9rem;}
-.hero .stake .n {font: 800 3rem/1 'Bricolage Grotesque', sans-serif; color:#F2B53A; margin:4px 0;}
-.hero .stake .s {color:#E4EFEC; font-size:0.9rem;}
+.hero .stake .k {color:#B9B7D9; font-size:0.9rem;}
+.hero .stake .n {font: 800 3rem/1 'Archivo', sans-serif; color:#FF7A1A; margin:4px 0;}
+.hero .stake .s {color:#E6E4F7; font-size:0.9rem;}
 .hero .stake .s b {color:#7EE2B0;}
 @keyframes rise {from {opacity:0; transform: translateY(10px);} to {opacity:1; transform:none;}}
 @media (prefers-reduced-motion: reduce) {.hero {animation:none;}}
 @media (max-width: 760px) {.hero .stake {text-align:left;} .hero h1 {font-size:1.8rem;}}
 .strip .sp {margin-top:6px; height:30px;}
-.todo .ic {flex:none; width:38px; height:38px; border-radius:50%; background:#FDF3DC; display:flex;
+.todo .ic {flex:none; width:38px; height:38px; border-radius:50%; background:rgba(255,122,26,.15); display:flex;
   align-items:center; justify-content:center; font-size:18px;}
-.lead {font-size:1.12rem; color:#C3D9D5; max-width:56ch; margin:10px 0 0 0;}
+.lead {font-size:1.12rem; color:#B9B7D9; max-width:56ch; margin:10px 0 0 0;}
 .hero.big {padding:44px 40px; align-items:center;}
 .hero.big h1 {font-size:2.9rem; max-width:18ch;}
 .hero .facts {display:flex; gap:26px; flex-wrap:wrap;}
-.hero .facts div b {display:block; font:800 2rem/1 'Bricolage Grotesque', sans-serif; color:#F2B53A;}
-.hero .facts div span {font-size:0.85rem; color:#C3D9D5;}
+.hero .facts div b {display:block; font:800 2rem/1 'Archivo', sans-serif; color:#FF7A1A;}
+.hero .facts div span {font-size:0.85rem; color:#B9B7D9;}
 .grid3 {display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px; margin: 4px 0 8px 0;}
 @media (max-width: 900px) {.grid3 {grid-template-columns: 1fr;}}
 .agent .ico {width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center;
-  font-size:20px; background:#E3F1EF; margin-bottom:10px;}
+  font-size:20px; background:rgba(109,92,255,.18); margin-bottom:10px;}
 .steps {display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px;}
 @media (max-width: 900px) {.steps {grid-template-columns: 1fr;}}
-.steps div {border-top: 3px solid #F2B53A; padding: 12px 2px 0 0;}
-.steps b {font: 750 1.5rem 'Bricolage Grotesque', sans-serif; color:#0B6E75; display:block;}
-.check {display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid #E7EDEB;}
+.steps div {border-top: 3px solid #FF7A1A; padding: 12px 2px 0 0;}
+.steps b {font: 750 1.5rem 'Archivo', sans-serif; color:#A78BFA; display:block;}
+.check {display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid rgba(255,255,255,.08);}
 .check:last-child {border-bottom:none;}
 .check .dot {width:26px; height:26px; border-radius:50%; flex:none; display:flex; align-items:center;
-  justify-content:center; font-size:14px; font-weight:700; border:2px solid #C9D6D3; color:#7D8C8D;}
+  justify-content:center; font-size:14px; font-weight:700; border:2px solid rgba(255,255,255,.22); color:#8E8CB3;}
 .check.done .dot {background:#0E7A55; border-color:#0E7A55; color:#fff;}
-.check.done .t {color:#5E6F70; text-decoration: line-through;}
+.check.done .t {color:#B9B7D9; text-decoration: line-through;}
 .check .t {flex:1;}
-.checklist {background:#fff; border:1px solid #DCE4E2; border-radius:14px; margin: 0 0 18px 0;}
+.checklist {background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:14px; margin: 0 0 18px 0;}
 /* WhatsApp phone preview: what the customer will actually see */
 .phone {width: 270px; max-width:100%; border-radius: 34px; border: 9px solid #101414; background:#101414;
-  box-shadow: 0 18px 40px rgba(11,52,56,.22); overflow:hidden; margin: 6px auto 10px auto;}
+  box-shadow: 0 18px 40px rgba(0,0,0,.22); overflow:hidden; margin: 6px auto 10px auto;}
 .phone .pbar {background:#075E54; color:#fff; display:flex; align-items:center; gap:9px; padding: 12px 12px 10px;}
-.phone .pav {width:32px; height:32px; border-radius:50%; background:#F2B53A; color:#0B3438; display:flex;
-  align-items:center; justify-content:center; font: 800 15px 'Bricolage Grotesque', sans-serif;}
+.phone .pav {width:32px; height:32px; border-radius:50%; background:#FF7A1A; color:#1E1A4D; display:flex;
+  align-items:center; justify-content:center; font: 800 15px 'Archivo', sans-serif;}
 .phone .pbar b {display:block; font-size:0.88rem; line-height:1.1;} .phone .pbar small {font-size:0.7rem; opacity:.8;}
 .phone .pchat {background:#ECE5DD; padding: 14px 10px 18px; min-height: 170px;}
-.phone .bubble {background:#fff; border-radius: 0 10px 10px 10px; padding: 8px 10px 16px; font-size:0.83rem;
+.phone .bubble {background:rgba(255,255,255,.055); border-radius: 0 10px 10px 10px; padding: 8px 10px 16px; font-size:0.83rem;
   color:#111B21; line-height:1.4; position:relative; max-width: 92%; white-space: pre-wrap; word-break: break-word;
   box-shadow: 0 1px 1px rgba(0,0,0,.08);}
 .phone .bubble a {color:#027EB5;}
 .phone .bubble .tm {position:absolute; right:8px; bottom:3px; font-size:0.62rem; color:#667781;}
 .phone .to {font-size:0.72rem; color:#667781; text-align:center; margin-bottom:8px;}
-.ask {background:#0B3438; background-image: JAALI; border-radius:18px; padding:20px 24px; color:#fff; margin:0 0 16px 0;}
-.ask h1 {color:#fff; font-size:2rem; margin:0;} .ask p {color:#C3D9D5; margin:6px 0 0 0;}
-.feed {font-size:0.88rem; color:#3A4A4C; padding:7px 0; border-bottom:1px solid #E7EDEB;}
-.feed small {color:#7D8C8D; display:block;}
+.ask {background:#1E1A4D; background-image: JAALI; border-radius:18px; padding:20px 24px; color:#fff; margin:0 0 16px 0;}
+.ask h1 {color:#fff; font-size:2rem; margin:0;} .ask p {color:#B9B7D9; margin:6px 0 0 0;}
+.feed {font-size:0.88rem; color:#D4D2EE; padding:7px 0; border-bottom:1px solid rgba(255,255,255,.08);}
+.feed small {color:#8E8CB3; display:block;}
 .ringwrap {flex:none; text-align:center; width:78px;}
 .ringwrap span {display:block; font-size:0.72rem; font-weight:600; margin-top:-2px;}
+/* home status cards, pills, chips */
+.status3 {display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:12px; margin: 4px 0 18px 0;}
+.status3 .sc {background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:14px; padding:14px 16px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 22px -14px rgba(0,0,0,.22);}
+.status3 .k {font-size:.85rem; color:#B9B7D9;}
+.status3 .n {font:700 1.9rem/1.15 'Archivo', sans-serif; color:#F3F2FF;}
+.status3 .t {font:650 1.05rem/1.3 'Archivo', sans-serif; color:#F3F2FF; margin-top:4px;}
+.status3 .d {font-size:.85rem; color:#B9B7D9; margin-top:4px; overflow-wrap:anywhere;}
+.status3 .pill {margin-top:6px;}
+@media (max-width: 760px) {.status3 {grid-template-columns: 1fr;}}
+.pill {display:inline-block; border-radius:999px; padding:2px 10px; font-size:.82rem; font-weight:600;
+  background:rgba(255,255,255,.08); color:#D4D2EE; border:1px solid rgba(255,255,255,.10);}
+.pill.good {background:#E4F4EC; color:#0B5E3F; border-color:#BFE3CF;}
+.pill.risk {background:#FBE8E5; color:#9A2A1A; border-color:#F2C4BC;}
+.pill.info {background:#E6F0FA; color:#1F4E7A; border-color:#C7DBEF;}
+.chips {display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;}
+.gap {margin-top:6px; font-size:.86rem; color:#8A5A00; background:#FFF6E0; border-radius:8px; padding:4px 10px;}
+:focus-visible {outline: 3px solid #FF7A1A !important; outline-offset: 2px;}
+@media (max-width: 640px) {.order {flex-direction: column;} .hero.big h1 {font-size: 2.1rem;}}
 /* depth: layered shadows and a gentle lift on hover (no motion for reduced-motion users) */
-.strip {box-shadow: 0 1px 2px rgba(11,52,56,.06), 0 8px 24px -12px rgba(11,52,56,.18);}
+.strip {box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px -12px rgba(0,0,0,.18);}
 .strip > div {transition: transform .25s ease, background .25s ease; border-radius: 12px;}
-.strip > div:hover {transform: perspective(700px) translateZ(14px) rotateX(3deg); background:#F7FBFA;}
-.agent {box-shadow: 0 1px 2px rgba(11,52,56,.05), 0 10px 26px -16px rgba(11,52,56,.25);
+.strip > div:hover {transform: perspective(700px) translateZ(14px) rotateX(3deg); background:rgba(255,255,255,.09);}
+.agent {box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 10px 26px -16px rgba(0,0,0,.25);
         transition: transform .3s cubic-bezier(.2,.8,.2,1), box-shadow .3s;}
 .agent:hover {transform: perspective(800px) rotateX(4deg) rotateY(-3deg) translateY(-4px);
-        box-shadow: 0 2px 4px rgba(11,52,56,.06), 0 22px 40px -18px rgba(11,52,56,.35);}
-.agent .ico {box-shadow: inset 0 -3px 0 rgba(0,0,0,.08), 0 6px 14px -6px rgba(11,110,117,.45);}
-.hero {box-shadow: 0 24px 50px -28px rgba(7,35,38,.7);}
+        box-shadow: 0 2px 4px rgba(0,0,0,.06), 0 22px 40px -18px rgba(0,0,0,.35);}
+.agent .ico {box-shadow: inset 0 -3px 0 rgba(0,0,0,.08), 0 6px 14px -6px rgba(59,51,184,.45);}
+.hero {box-shadow: 0 24px 50px -28px rgba(18,15,51,.7);}
 .welcome {display:flex; gap:10px; flex-wrap:wrap; margin:-6px 0 16px 0;}
-.welcome span {background:#E3F1EF; color:#0B4F54; border-radius:999px; padding:4px 12px; font-size:.88rem;}
+.welcome span {background:rgba(109,92,255,.18); color:#C4B5FD; border-radius:999px; padding:4px 12px; font-size:.88rem;}
 @media (prefers-reduced-motion: reduce) {.strip > div:hover, .agent:hover {transform:none;}}
+/* order tracker */
+.stApp {background: radial-gradient(900px 480px at 88% -120px, rgba(255,122,26,.20), transparent 62%),
+  radial-gradient(1000px 560px at 6% -160px, rgba(109,92,255,.32), transparent 62%), #070815;}
+.stages {display:grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap:10px; margin: 2px 0 18px 0;}
+@media (max-width: 900px) {.stages {grid-template-columns: repeat(3, minmax(0,1fr));}}
+.stg {position:relative; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:16px; padding:12px 14px 14px;
+  overflow:hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 10px 24px -16px rgba(0,0,0,.25);}
+.stg span {display:block; font-size:.85rem; color:#B9B7D9;}
+.stg b {display:block; font:700 1.9rem/1.1 'Archivo', sans-serif; color:#F3F2FF;}
+.stg i {position:absolute; left:0; right:0; bottom:0; height:4px; background:rgba(255,255,255,.22);}
+.stg i.warn {background:#FF7A1A;} .stg i.info {background:#8A76F2;} .stg i.good {background:#F3F2FF;}
+.stg i.risk {background:#C2391B;}
+.pill.warn {background:#FFF1D2; color:#7A4E00; border-color:#F3D9A0;}
+.od {display:flex; justify-content:space-between; gap:12px; align-items:flex-start; flex-wrap:wrap; margin-bottom:6px;}
+.odt {font:700 1.2rem/1.3 'Archivo', sans-serif; color:#F3F2FF;}
+.odamt {font:700 1.5rem/1.1 'Archivo', sans-serif; color:#F3F2FF; white-space:nowrap;}
+.riskbox {border-radius:12px; padding:10px 12px; font-size:.92rem; margin: 6px 0 10px;}
+.riskbox.high {background:#FCE9E4; color:#7A2412;} .riskbox.medium {background:#FFF1D2; color:#6B4600;}
+.tl {margin-top:12px; border-left:2px solid rgba(255,255,255,.10); padding-left:14px; display:flex; flex-direction:column; gap:8px;}
+.tl div {position:relative; font-size:.9rem; color:#D4D2EE;}
+.tl i {position:absolute; left:-20px; top:6px; width:10px; height:10px; border-radius:50%; background:#8A76F2;}
+.tl small {display:block; color:#8E8CB3; font-size:.78rem;}
+.trk {background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.10); border-radius:24px; padding:28px 26px; margin-top:10px;
+  box-shadow: 0 30px 60px -30px rgba(0,0,0,.35);}
+.trk h1 {font:700 1.9rem/1.2 'Archivo', sans-serif; margin:4px 0 6px; padding:0;}
+.trs {display:inline-block; background:#FF7A1A; color:#F3F2FF; font-weight:700; border-radius:999px; padding:3px 12px;}
+.tsteps {margin:18px 0 10px; display:flex; flex-direction:column; gap:0;}
+.ts {position:relative; padding:0 0 18px 30px; color:#8E8CB3; font-weight:500;}
+.ts:before {content:''; position:absolute; left:8px; top:14px; bottom:-2px; width:2px; background:rgba(255,255,255,.10);}
+.ts:last-child:before {display:none;}
+.ts i {position:absolute; left:0; top:3px; width:18px; height:18px; border-radius:50%; border:2px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.055); box-sizing:border-box;}
+.ts.done {color:#F3F2FF;} .ts.done i {background:#8A76F2; border-color:#8A76F2;}
+.ts.done:before {background:#8A76F2;}
+.ts.cur i {background:#FF7A1A; border-color:#FF7A1A; box-shadow:0 0 0 6px rgba(255,122,26,.25);}
+.ts.cur span {font-weight:700;}
+[data-testid="stSidebar"] {background-image: radial-gradient(500px 300px at 0% 0%, rgba(255,122,26,.10), transparent 70%);}
+
+/* ---------------- midnight theme layer: matches the SellerPilot website ---------------- */
+html, body, .stApp {color:#F3F2FF;}
+.stApp:before {content:''; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+  background-size: 56px 56px; mask-image: radial-gradient(ellipse at 50% 0%, #000 30%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 0%, #000 30%, transparent 75%);}
+h1, h2, h3, .ph h1 {font-family:'Archivo', system-ui, sans-serif !important; font-weight:800 !important;
+  letter-spacing:-0.03em !important;}
+[data-testid="stHeader"] {background: rgba(7,8,21,.6); backdrop-filter: blur(14px);}
+[data-testid="stSidebar"] {background: linear-gradient(180deg, #0d0f24, #070815) !important;
+  border-right: 1px solid rgba(255,255,255,.08);}
+[data-testid="stSidebar"] {background-image: radial-gradient(420px 300px at 0% 0%, rgba(109,92,255,.28), transparent 70%),
+  linear-gradient(180deg, #0d0f24, #070815) !important;}
+.brand .mark {background: linear-gradient(135deg, #FFB347, #FF7A1A); color:#1a0f05;
+  box-shadow: 0 0 22px rgba(255,122,26,.55);}
+.live {background: rgba(255,255,255,.05);}
+/* glass surfaces */
+.strip, .todo, .card, .agent, .status3 .sc, .stg, .checklist, .trk {
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 24px 50px -30px rgba(0,0,0,.8) !important;}
+.todo {border-left: 4px solid #FF7A1A;}
+.agent:hover {box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 30px 60px -26px rgba(109,92,255,.55) !important;
+  border-color: rgba(167,139,250,.45);}
+.strip > div:hover {background: rgba(255,255,255,.06);}
+.agent .ico {background: linear-gradient(135deg, rgba(109,92,255,.35), rgba(167,139,250,.15));
+  box-shadow: 0 0 18px -4px rgba(109,92,255,.7);}
+/* hero + ask panels: glowing glass, like the website hero */
+.hero, .ask {background-color: transparent;
+  background-image: radial-gradient(70% 120% at 100% 0%, rgba(255,122,26,.32), transparent 60%),
+    radial-gradient(70% 140% at 0% 100%, rgba(109,92,255,.45), transparent 62%),
+    linear-gradient(160deg, rgba(30,30,70,.85), rgba(14,15,38,.92));
+  border: 1px solid rgba(255,255,255,.14); box-shadow: 0 40px 90px -40px rgba(76,60,255,.6);}
+.hero:after {background: none;}
+.hero h1, .ask h1 {font-size: 2.6rem; letter-spacing: -0.035em;}
+.hero .stake .n, .hero .facts div b {background: linear-gradient(90deg, #FFB347, #FF7A1A 55%, #A78BFA);
+  -webkit-background-clip: text; background-clip: text; color: transparent;}
+.hero .stake .s b {color:#6EE7B7;}
+.steps div {border-top: 2px solid; border-image: linear-gradient(90deg, #FF7A1A, #A78BFA) 1;}
+.steps b {color:#FFB347;}
+/* tinted status colours that read on midnight */
+.badge.green, .pill.good, .score.low {background: rgba(52,211,153,.15); color:#86EFAC; border-color: rgba(52,211,153,.3);}
+.badge.blue, .pill.info {background: rgba(110,160,255,.16); color:#BCD3FF; border-color: rgba(110,160,255,.3);}
+.badge.amber, .pill.warn, .score.medium {background: rgba(255,160,77,.16); color:#FFD09E; border-color: rgba(255,160,77,.32);}
+.badge.red, .pill.risk, .score.high {background: rgba(255,110,90,.16); color:#FFB3A8; border-color: rgba(255,110,90,.32);}
+.badge.gray {background: rgba(255,255,255,.08); color:#D4D2EE;}
+.badge.purple {background: rgba(167,139,250,.18); color:#DDD6FE;}
+.riskbox.high {background: rgba(255,110,90,.14); color:#FFC4BA; border:1px solid rgba(255,110,90,.3);}
+.riskbox.medium {background: rgba(255,160,77,.14); color:#FFD9AE; border:1px solid rgba(255,160,77,.3);}
+.gap {background: rgba(255,160,77,.12); color:#FFD09E;}
+.welcome span {background: rgba(109,92,255,.2); color:#DDD6FE; border:1px solid rgba(167,139,250,.3);}
+.check.done .dot {background:#10B981; border-color:#10B981;}
+.stg i.good {background:#A78BFA;} .stg i.risk {background:#FF6B57;}
+.stg b, .status3 .n, .strip .v {font-family:'Archivo', system-ui, sans-serif; font-weight:800; letter-spacing:-0.02em;}
+.tl i, .ts.done i {background:#8A76F2; border-color:#8A76F2; box-shadow:0 0 12px rgba(138,118,242,.7);}
+.ts.cur i {background:#FF7A1A; border-color:#FF7A1A; box-shadow:0 0 0 6px rgba(255,122,26,.25), 0 0 18px rgba(255,122,26,.7);}
+.trs {background: linear-gradient(90deg, #FFB347, #FF7A1A); color:#1a0f05;}
+.phone {border-color:#000; background:#000; box-shadow: 0 30px 70px -20px rgba(109,92,255,.55);}
+/* Streamlit widgets */
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"], .stLinkButton a[kind="primary"],
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+  background: linear-gradient(180deg, #FF9440, #FF7A1A) !important; color:#1a0f05 !important; border:0 !important;
+  font-weight:700 !important; box-shadow: 0 10px 30px -10px rgba(255,122,26,.8) !important;}
+[data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-secondaryFormSubmit"] {
+  background: rgba(255,255,255,.06) !important; border:1px solid rgba(255,255,255,.16) !important;}
+[data-testid="stBaseButton-secondary"]:hover {border-color: rgba(167,139,250,.6) !important;}
+[data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea, [data-testid="stNumberInput"] input,
+[data-baseweb="select"] > div {background: rgba(255,255,255,.05) !important;}
+[data-testid="stExpander"] details, [data-testid="stForm"], [data-testid="stVerticalBlockBorderWrapper"] > div[style*="border"] {
+  background: rgba(255,255,255,.035); border-color: rgba(255,255,255,.1) !important; border-radius: 16px;}
+[data-testid="stTabs"] [aria-selected="true"] {color:#FFB347 !important;}
+[data-testid="stDataFrame"] {border-radius: 14px; overflow: hidden; border:1px solid rgba(255,255,255,.1);}
+div[data-testid="stChatMessage"] {background: rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.08);}
+[data-testid="stSidebarNav"] a[aria-current="page"], [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"][aria-current="page"] {
+  background: linear-gradient(90deg, rgba(255,122,26,.22), rgba(109,92,255,.12)) !important; border-radius:10px;}
+::selection {background: rgba(255,122,26,.4);}
 </style>
 """
 def _jaali() -> str:
     """A tileable lattice screen (jaali) as an inline SVG background."""
     svg = ("<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48' viewBox='0 0 48 48'>"
-           "<g fill='none' stroke='#F2B53A' stroke-opacity='0.13' stroke-width='1.2'>"
+           "<g fill='none' stroke='#A78BFA' stroke-opacity='0.10' stroke-width='1.2'>"
            "<circle cx='24' cy='24' r='11'/><path d='M24 4 L44 24 L24 44 L4 24 Z'/>"
            "<circle cx='0' cy='0' r='11'/><circle cx='48' cy='0' r='11'/><circle cx='0' cy='48' r='11'/>"
            "<circle cx='48' cy='48' r='11'/></g></svg>")
@@ -284,7 +417,9 @@ def inr(x) -> str:
 
 
 def header(title: str, text: str = "") -> None:
-    st.markdown(f'<div class="ph"><h1>{esc(title)}</h1>{f"<p>{text}</p>" if text else ""}</div>',
+    sample = '<span class="pill info" style="margin-left:10px;vertical-align:middle">Sample data</span>' \
+        if globals().get("store") == DEMO else ""
+    st.markdown(f'<div class="ph"><h1>{esc(title)}{sample}</h1>{f"<p>{text}</p>" if text else ""}</div>',
                 unsafe_allow_html=True)
 
 
@@ -314,7 +449,7 @@ def spark(values: list, colour: str = PEACOCK, w: int = 140, h: int = 30) -> str
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="{colour}"/></svg>')
 
 
-RING = {"high": "#C8372D", "medium": "#C97A0A", "low": "#0E7A55"}
+RING = {"high": "#FF6B57", "medium": "#FFA04D", "low": "#34D399"}
 
 
 def ring(score: int, level: str, label: str) -> str:
@@ -324,10 +459,10 @@ def ring(score: int, level: str, label: str) -> str:
     dash = c * max(0, min(100, score or 0)) / 100
     return (f'<div class="ringwrap"><svg width="74" height="74" viewBox="0 0 74 74" role="img" '
             f'aria-label="{esc(label)} {score} out of 100"><circle cx="37" cy="37" r="{r}" fill="none" '
-            f'stroke="#E7EDEB" stroke-width="7"/><circle cx="37" cy="37" r="{r}" fill="none" stroke="{col}" '
+            f'stroke="rgba(255,255,255,.1)" stroke-width="7"/><circle cx="37" cy="37" r="{r}" fill="none" stroke="{col}" '
             f'stroke-width="7" stroke-linecap="round" stroke-dasharray="{dash:.1f} {c:.1f}" '
             f'transform="rotate(-90 37 37)"/><text x="37" y="43" text-anchor="middle" '
-            f'style="font: 750 19px Bricolage Grotesque, sans-serif" fill="{INK}">{score}</text></svg>'
+            f'style="font: 800 19px Archivo, sans-serif" fill="{INK}">{score}</text></svg>'
             f'<span style="color:{col}">{esc(label)}</span></div>')
 
 
@@ -493,7 +628,8 @@ def speak(text: str, language: str) -> bytes | None:
     return text_to_speech(text, language)
 
 
-backend = get_backend(APP_VERSION)
+# every store-level call is checked against the signed-in seller (tenant isolation on the server side)
+backend = ScopedBackend(get_backend(APP_VERSION), lambda: st.session_state.get("user_id"))
 try:
     health = backend.health()
 except Exception:
@@ -504,19 +640,73 @@ live = health["llm_provider"] != "mock"
 
 
 # ================================================================ overview
+def store_state_panel(stt: dict) -> None:
+    """Explains the store's connection state in plain words, with the way to recover."""
+    state = stt["state"]
+    if state == "disconnected":
+        st.markdown('<div class="ask"><b>Sell on WhatsApp or Instagram?</b><p class="meta">Paste a customer\'s chat '
+                    'and SellerPilot turns it into an order. No website needed.</p></div>', unsafe_allow_html=True)
+        st.button("Add my first order", type="primary", icon=":material/add_circle:", on_click=go, args=("addorder",),
+                  key=f"first_order_{st.session_state.get('_page_key', 'x')}")
+        setup_checklist(None, 0)
+    elif state == "connecting":
+        st.info("Connected. Your first import from Shopify is starting; orders appear here within a minute.",
+                icon=":material/hourglass_top:")
+    elif state == "error":
+        st.error(f"**Sync problem.** {stt['detail']}", icon=":material/sync_problem:")
+        a, b = st.columns([1, 3])
+        if a.button("Try again", icon=":material/sync:", type="primary", key="ov_retry"):
+            try:
+                with st.spinner("Checking with Shopify..."):
+                    r = backend.sync(store, force=True) or {}
+                st.toast(f"Synced {r.get('fetched', 0)} orders.")
+            except ShopifyError as err:
+                st.session_state["_flash"] = ("warning", str(err))
+            st.rerun()
+        b.caption("Your existing orders are safe. If Shopify removed access, reconnect below; nothing is imported "
+                  "twice.")
+        if backend.shopify_ready():
+            connect_box("ov_reconnect", store)
+    elif state == "empty":
+        st.success(f"**Connected to {stt['shop']}.** Your store has no orders yet. Place a test order in Shopify "
+                   "and it appears here within 30 seconds, already checked for COD risk.",
+                   icon=":material/check_circle:")
+    elif state == "stale":
+        st.warning(stt["detail"], icon=":material/schedule:")
+
+
+def status_cards(stt: dict, todo: list, stake: int) -> None:
+    tone = {"ok": "good", "sample": "info", "csv": "info", "empty": "good", "connecting": "info"}.get(stt["state"],
+                                                                                                    "risk")
+    first = todo[0] if todo else None
+    when = (stt.get("last_sync") or "").replace("T", " ")[:16]
+    store_detail = (f"{stt['shop']} · last sync {when} UTC" if stt.get("shop") and when else stt["detail"])
+    st.markdown(
+        '<div class="status3">'
+        f'<div class="sc"><div class="k">Store</div><div class="pill {tone}">{esc(stt["label"])}</div>'
+        f'<div class="d">{esc(store_detail)}</div></div>'
+        f'<div class="sc"><div class="k">Needs you</div><div class="n">{len(todo)}</div>'
+        f'<div class="d">{"nothing waiting" if not todo else inr(stake) + " waiting on your decisions" if stake else "see below"}</div></div>'
+        f'<div class="sc"><div class="k">Do now</div><div class="t">{esc(first[1]) if first else "You are all caught up"}'
+        f'</div><div class="d">{esc(first[2]) if first else "New orders are checked as they arrive."}</div></div>'
+        '</div>', unsafe_allow_html=True)
+
+
 def overview() -> None:
     if not require_store("Welcome to SellerPilot"):
         return
     hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greet = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
-    n_orders = backend.order_count(store)
-    if store != DEMO and not setup_checklist(backend.connection(store), n_orders) and n_orders == 0:
-        return
+    stt = backend.store_status(store)
+    header(greet, f"Here's {names[store]} today: what's connected, what needs you, and what to do next.")
     if store == DEMO and not user_id() and backend.mode != "api":
         a, b = st.columns([5, 1], vertical_alignment="center")
         a.info("You're exploring a demo store with sample data. Create a free account to add your own store.",
                icon=":material/storefront:")
         b.button("Sign up free", type="primary", on_click=go, args=("account",), width="stretch", key="ov_signup")
+    if not stt["orders"]:
+        store_state_panel(stt)
+        return
     m = backend.metrics(store)
     cod = backend.cod_queue(store)
     ins = backend.insights(store)
@@ -526,12 +716,61 @@ def overview() -> None:
     s = ins["summary"]
     t = backend.trends(store)
     k = t.get("kpis") or []
-    stake = sum(o["amount"] for o in high) + sum(p["amount"] for p in pending)
-    st.markdown(
-        f'<div class="hero"><div><h1>{greet}</h1><p>Here\'s what your AI team found at <b>{esc(names[store])}</b> '
-        f'and what needs you today.</p></div><div class="stake"><div class="k">Money waiting on your decisions</div>'
-        f'<div class="n">{inr(stake)}</div><div class="s">and <b>{inr(s["est_monthly_saving_inr"])}/month</b> in '
-        f'savings found</div></div></div>', unsafe_allow_html=True)
+    todo = []
+    if stt["state"] in ("error", "stale"):
+        todo.append(("⚠️", "Fix the Shopify connection", stt["detail"][:140], "", "setup"))
+    if high:
+        todo.append(("📦", f"Confirm {len(high)} risky COD order{'s' if len(high) > 1 else ''} before they ship",
+                     ", ".join(o["order_id"] for o in high[:4]) + (" and more" if len(high) > 4 else ""),
+                     inr(sum(o["amount"] for o in high)), "cod"))
+    if pending:
+        todo.append(("🧑‍💼", f"Approve or reject {len(pending)} refund{'s' if len(pending) > 1 else ''}",
+                     "Above your auto-approve limit or flagged for fraud", inr(sum(p["amount"] for p in pending)),
+                     "approvals"))
+    if tickets:
+        todo.append(("🎫", f"Reply to {len(tickets)} open ticket{'s' if len(tickets) > 1 else ''}",
+                     "Customers the AI handed over to you", "", "approvals"))
+    top = next((p for p in ins["products"] if p["est_monthly_saving_inr"] and not p["low_sample"]), None)
+    if top:
+        todo.append(("↩️", f"Fix the listing for {top['product']}",
+                     f"{top['return_rate']:.0%} returned, mostly {top['top_theme'].lower()}",
+                     f"save ~{inr(top['est_monthly_saving_inr'])}/mo (estimate)", "returns"))
+    ts = backend.tracker_summary(store)
+    unpaid = [o for o in backend.payments_due(store) if o["payment"] == "upi_pending"]
+    if unpaid:
+        todo.insert(1 if high else 0, ("💸", f"Collect {inr(sum(o['amount'] for o in unpaid))} from {len(unpaid)} "
+                                       f"customer{'s' if len(unpaid) > 1 else ''}",
+                                       ", ".join(f"{o['order_id']} {o.get('customer_name') or ''}" for o in unpaid[:3]),
+                                       inr(sum(o["amount"] for o in unpaid)), "payments"))
+    topack = backend.tracker_orders(store, "To pack")
+    if topack:
+        todo.append(("📦", f"Pack {len(topack)} confirmed order{'s' if len(topack) > 1 else ''}",
+                     ", ".join(o["order_id"] for o in topack[:4]), "", "orders"))
+    stake = sum(o["amount"] for o in high) + sum(p["amount"] for p in pending) + sum(o["amount"] for o in unpaid)
+    status_cards(stt, todo, stake)
+    stage_tiles(ts)
+    if stt["state"] in ("error", "stale"):
+        store_state_panel(stt)
+    section("Needs you today", "Most urgent first. Open takes you straight to the right screen.")
+    if not todo:
+        st.success("Nothing needs you right now. New orders are checked as they arrive.",
+                   icon=":material/task_alt:")
+    shown = [x for x in todo if not (x[4] == "setup" and stt["state"] in ("error", "stale"))]  # panel above has it
+    if todo and not shown:
+        st.caption("Fix the connection above; everything else is up to date.")
+    for i, (icon, title, detail, amount, target) in enumerate(shown):
+        a, b = st.columns([6, 1], vertical_alignment="center")
+        a.markdown(f'<div class="todo"><div class="ic">{icon}</div><div class="t">{esc(title)}<small>{esc(detail)}'
+                   f'</small></div><div class="amt">{esc(amount)}</div></div>', unsafe_allow_html=True)
+        b.button("Open", key=f"todo{i}", on_click=go, args=(target,), width="stretch", type="primary" if i == 0
+                 else "secondary", help=f"Go to {PAGES[target][0]}")
+    lv = {lvl: sum(o["level"] == lvl for o in cod["orders"]) for lvl in ("high", "medium", "low")}
+    if sum(lv.values()):
+        section("COD orders waiting to ship", "Each parcel is checked before dispatch: red = confirm first, amber = "
+                "watch, blue = safe to ship.")
+        parcel_scene(lv, 220, f"{sum(lv.values())} COD orders waiting",
+                     f"{lv['high']} confirm first · {lv['medium']} watch · {lv['low']} safe to ship")
+    section("Your numbers", f"From your {stt['orders']} {'sample' if stt['state'] == 'sample' else 'store'} orders")
     last_rev = k[-1]["revenue"] if k else None
     strip([
         ("Revenue last month", inr(last_rev) if last_rev is not None else "-", "6-month trend", "",
@@ -539,42 +778,10 @@ def overview() -> None:
         ("COD refusal rate", "-" if cod["cod_rto_rate"] is None else f"{cod['cod_rto_rate']:.0%}",
          "-" if cod["prepaid_rto_rate"] is None else f"vs {cod['prepaid_rto_rate']:.0%} for prepaid", "",
          spark([r["cod_rto_rate"] for r in k], MARIGOLD)),
-        ("Return rate", f"{s['return_rate']:.0%}", f"{inr(s['refunded_inr'])} refunded in 6 months", "",
+        ("Return rate", f"{s['return_rate']:.0%}", f"{inr(s['refunded_inr'])} refunded in {ins['days']} days", "",
          spark([r["return_rate"] for r in k], MARIGOLD)),
-        ("Risky COD orders", f"{len(high)} of {len(cod['orders'])}", f"{inr(sum(o['amount'] for o in high))} to confirm",
-         "risk" if high else ""),
+        ("Savings found", f"~{inr(s['est_monthly_saving_inr'])}/mo", "estimate, see Return insights", "good"),
     ])
-
-    lv = {k: sum(o["level"] == k for o in cod["orders"]) for k in ("high", "medium", "low")}
-    if sum(lv.values()):
-        parcel_scene(lv, 250, f"{sum(lv.values())} COD orders waiting to ship",
-                     f"{lv['high']} to confirm first · {lv['medium']} to watch · {lv['low']} safe to ship")
-    section("Needs you today")
-    todo = []
-    if high:
-        todo.append(("📦", "Confirm risky COD orders before they ship",
-                     ", ".join(o["order_id"] for o in high[:4]) + (" and more" if len(high) > 4 else ""),
-                     inr(sum(o["amount"] for o in high)), "cod"))
-    if pending:
-        todo.append(("🧑‍💼", f"Approve or reject {len(pending)} refund{'s' if len(pending) > 1 else ''}",
-                     "Above your auto-approve limit or flagged for fraud", inr(sum(p["amount"] for p in pending)),
-                     "approvals"))
-    top = next((p for p in ins["products"] if p["est_monthly_saving_inr"] and not p["low_sample"]), None)
-    if top:
-        todo.append(("↩️", f"Fix the listing for {top['product']}",
-                     f"{top['return_rate']:.0%} returned, mostly {top['top_theme'].lower()}",
-                     f"save {inr(top['est_monthly_saving_inr'])}/mo", "returns"))
-    if tickets:
-        todo.append(("🎫", f"Reply to {len(tickets)} open ticket{'s' if len(tickets) > 1 else ''}",
-                     "Customers the AI handed over to you", "", "approvals"))
-    if not todo:
-        st.success("Nothing needs you right now.")
-    for i, (icon, title, detail, amount, target) in enumerate(todo):
-        a, b = st.columns([6, 1], vertical_alignment="center")
-        a.markdown(f'<div class="todo"><div class="ic">{icon}</div><div class="t">{esc(title)}<small>{esc(detail)}</small></div>'
-                   f'<div class="amt">{esc(amount)}</div></div>', unsafe_allow_html=True)
-        b.button("Open", key=f"todo{i}", on_click=go, args=(target,), width="stretch")
-
     left, right = st.columns(2, gap="large")
     with left:
         section("Orders per month", "COD against prepaid (UPI, cards, net banking), full months only")
@@ -773,39 +980,80 @@ def cod_risk() -> None:
     show, lang = show or "all", lang or "english"
     cities = backend.trends(store).get("cities") or []
     if cities:
-        with st.expander("Map: where COD orders get refused", expanded=True, icon=":material/map:"):
+        with st.expander("3D map: where COD orders get refused", expanded=False, icon=":material/map:"):
             refusal_map(cities)
-            st.caption("Bigger circle = more COD orders. Colour runs from teal (few refused) to red (most refused).")
+    done = backend.order_actions(store)
+    if not conn:
+        st.info("This is sample data, so tagging in Shopify is switched off. WhatsApp drafts work." if store == DEMO
+                else "Tagging in Shopify needs a Shopify connection (Store setup). You can still prepare WhatsApp "
+                "messages here.", icon=":material/link_off:")
     for o in q:
         if show != "all" and o["level"] != show:
             continue
+        oid = o["order_id"]
+        state = done.get(oid, {})
         with st.container(border=True):
             reasons = "".join(f'<div class="reason">{esc(r)}</div>' for r in o["reasons"])
+            gaps = [g for g, miss in (("no pincode", not o.get("pincode")), ("no full address", not o.get("address")),
+                                      ("no buyer history yet", any("first-time" in r for r in o["reasons"])))
+                    if miss]
+            gap = (f'<div class="gap">Assessment is limited: {esc(", ".join(gaps))}.</div>' if gaps else "")
+            chips = ""
+            if state.get("tagged"):
+                chips += f'<span class="pill good">Tagged in Shopify: {esc(state["tagged"])}</span>'
+            if state.get("draft"):
+                chips += {"ready": '<span class="pill info">WhatsApp draft ready (not sent)</span>',
+                          "sent": '<span class="pill good">Marked as sent</span>',
+                          "discarded": '<span class="pill">Draft discarded</span>'}.get(state["draft"], "")
             st.markdown(
-                f'<div class="order">{ring(o["score"], o["level"], o["level"].title() + " risk")}<div class="body"><div class="row"><div><span class="oid">{esc(o["order_id"])}</span>'
+                f'<div class="order">{ring(o["score"], o["level"], o["level"].title() + " risk")}<div class="body"><div class="row"><div><span class="oid">{esc(oid)}</span>'
                 f'<div class="prod">{esc(o["product"])} for {esc(o.get("customer_name"))}, {esc(o.get("city"))}</div>'
                 f'<div class="meta">{esc(o.get("address"))} {esc(o.get("pincode"))}</div></div><div><div class="amt">'
                 f'{inr(o["amount"])}</div><div class="meta" style="text-align:right">likely loss {inr(o["expected_loss_inr"])}'
-                f'</div></div></div>{reasons}<div class="action">{esc(o["action"])}</div></div></div>',
-                unsafe_allow_html=True)
-            if o["level"] != "low" and conn and st.button("Tag in Shopify", key=f"tag_{o['order_id']}",
-                                                         icon=":material/sell:"):
+                f'</div></div></div>{reasons}{gap}<div class="action">Next: {esc(o["action"])}</div>'
+                f'{f"<div class=chips>{chips}</div>" if chips else ""}</div></div>', unsafe_allow_html=True)
+            if o["level"] == "low":
+                continue
+            fail_key = f"codfail_{store}_{oid}"
+            can_tag = bool(conn) and not state.get("tagged")
+            c1, c2, _ = st.columns([1, 1, 1])
+            if not can_tag:
+                c1, c2 = c2, c1  # keep the visible button on the left
+            if can_tag and c1.button("Tag in Shopify", key=f"tag_{oid}",
+                                                              icon=":material/sell:", width="stretch"):
                 try:
-                    tags = backend.tag_order(store, o["order_id"], ["cod-verify", f"rto-risk-{o['level']}"])
-                    st.toast(f"{o['order_id']} tagged in Shopify: {', '.join(tags)}", icon=":material/sell:")
-                except ShopifyError as err:
-                    st.error(str(err))
-            if o["level"] != "low" and st.button("Draft WhatsApp confirmation", key=f"msg_{o['order_id']}",
-                                                 icon=":material/chat:"):
-                st.session_state[f"msgtxt_{store}_{o['order_id']}"] = backend.cod_message(store, o, lang)
-            txt = st.session_state.get(f"msgtxt_{store}_{o['order_id']}")
-            if txt:
-                st.markdown(phone(names[store], o.get("customer_name"), txt, o.get("phone") or ""),
-                            unsafe_allow_html=True)
-                link = whatsapp_link(o.get("phone"), txt)
-                if link:
-                    st.link_button("Send on WhatsApp", link, icon=":material/send:", type="primary")
-                    st.caption("Opens WhatsApp with this message ready. You press send.")
+                    with st.spinner("Writing the tag to Shopify..."):
+                        backend.tag_order(store, oid, ["cod-verify", f"rto-risk-{o['level']}"])
+                    st.session_state.pop(fail_key, None)
+                    st.toast(f"{oid} tagged in Shopify.", icon=":material/sell:")
+                except Exception as err:  # noqa: BLE001
+                    st.session_state[fail_key] = f"Tag not written. {err}"
+                st.rerun()
+            if not state.get("draft") and c2.button("Prepare WhatsApp message", key=f"msg_{oid}",
+                                                    icon=":material/chat:", width="stretch"):
+                try:
+                    with st.spinner("Writing the message..."):
+                        backend.prepare_cod_draft(store, o, lang)
+                    st.session_state.pop(fail_key, None)
+                except Exception as err:  # noqa: BLE001
+                    st.session_state[fail_key] = f"Message not prepared. {err}"
+                st.rerun()
+            if st.session_state.get(fail_key):
+                st.error(st.session_state[fail_key], icon=":material/error:")
+            if state.get("draft") == "ready":
+                txt = backend.prepare_cod_draft(store, o, lang)["message"]  # already saved: returns the same text
+                with st.expander("WhatsApp message", expanded=True, icon=":material/chat:"):
+                    st.markdown(phone(names[store], o.get("customer_name"), txt, o.get("phone") or ""),
+                                unsafe_allow_html=True)
+                    st.code(txt, language=None, wrap_lines=True)
+                    link = whatsapp_link(o.get("phone"), txt)
+                    if link:
+                        st.link_button("Open in WhatsApp", link, icon=":material/send:", type="primary")
+                        st.caption("Opens WhatsApp with the message filled in. You press send; SellerPilot doesn't "
+                                   "send messages itself. Then mark it as sent in Automations → Outbox.")
+                    else:
+                        st.caption("No valid phone number on this order. Copy the message (icon at top right of the "
+                                   "box) and send it yourself.")
 
 
 # ================================================================ return insights
@@ -820,8 +1068,15 @@ def return_insights() -> None:
         ("Return rate", f"{s['return_rate']:.0%}", f"{s['returns']} returns in {rep['days']} days"),
         ("Refunded", inr(s["refunded_inr"]), "money given back"),
         ("Lost to COD refusals", inr(s["rto_loss_inr"]), f"{s['rto_orders']} parcels sent back", "risk"),
-        ("Savings found", f"{inr(s['est_monthly_saving_inr'])}/mo", "if you apply the fixes below", "good"),
+        ("Savings found", f"~{inr(s['est_monthly_saving_inr'])}/mo", "estimate if you apply the fixes", "good"),
     ])
+    st.caption(f"Based on the last {rep['days']} days of {'sample' if store == DEMO else 'your store'}'s orders: "
+               f"{sum(p['delivered'] for p in rep['products'])} delivered, {s['returns']} returned. Products with fewer "
+               "than 5 deliveries are listed separately because their percentages aren't reliable yet.")
+    with st.expander("How the savings estimate works", icon=":material/calculate:"):
+        st.markdown("For each product: (money refunded + ₹65 reverse shipping per return) × share of returns with "
+                    "the top reason × the share that reason's fix usually prevents, spread over the months covered. "
+                    "It's an estimate to rank fixes, not a promise.")
     products = [p for p in rep["products"] if p["returns"] and not p["low_sample"]]
     left, right = st.columns(2, gap="large")
     with left:
@@ -876,9 +1131,17 @@ def ask_data() -> None:
     if not live:
         st.caption("Demo mode answers the example questions. Add an AI key to ask anything.")
     if q:
-        with st.spinner("Thinking..."):
-            r = backend.ask(store, q)
+        try:
+            with st.spinner("Thinking..."):
+                r = backend.ask(store, q)
+        except Exception as err:  # noqa: BLE001
+            st.warning(f"I couldn't answer that ({type(err).__name__}). Try one of the example questions.")
+            return
         st.markdown(f"### {r['answer']}")
+        st.caption(f"Source: {'sample' if store == DEMO else names[store] + chr(39) + 's'} orders only, read-only. "
+                   f"{len(r['rows'])} row{'s' if len(r['rows']) != 1 else ''}. The exact query is below.")
+        if not r["rows"]:
+            st.info("No matching data. Try a wider question, or one of the examples above.", icon=":material/search_off:")
         if r["rows"]:
             df = pd.DataFrame(r["rows"], columns=r["columns"])
             num = [c for c in df.columns[1:] if pd.api.types.is_numeric_dtype(df[c])]
@@ -907,6 +1170,9 @@ def approvals() -> None:
         st.session_state["dash_ok"] = True
     header("Approvals & tickets", "Refunds the AI wasn't allowed to approve on its own, and conversations that need a "
            "person. Every decision is posted back into the customer's chat.")
+    st.info("Approving records your decision and tells the customer. SellerPilot doesn't move money: issue the "
+            "refund yourself in Shopify (Orders → the order → Refund) or your payment gateway.",
+            icon=":material/info:")
     m = backend.metrics(store)
     pending = backend.approvals(store)
     tickets = backend.tickets(store)
@@ -927,7 +1193,9 @@ def approvals() -> None:
         for r in pending:
             level = r.get("risk_level") or "low"
             with st.container(border=True):
-                why = "Flagged by the fraud-risk agent" if level == "high" else "Above your auto-approve limit"
+                lim = backend.rules(store)["auto_refund_limit_inr"]
+                why = ("Flagged by the fraud-risk agent" if level == "high"
+                       else f"Above your auto-approve limit of {inr(lim)}")
                 reasons = "".join(f'<div class="reason">{esc(x)}</div>' for x in r.get("risk_reasons") or [])
                 st.markdown(
                     f'<div class="order">{ring(r.get("risk_score") or 0, level, "Fraud risk")}<div class="body"><div class="row"><div><span class="oid">{esc(r["order_id"])}</span>'
@@ -948,7 +1216,8 @@ def approvals() -> None:
                 if x.button("Approve", key=f"ap_{r['refund_id']}", type="primary", width="stretch",
                             icon=":material/check:"):
                     backend.decide(store, r["refund_id"], "approve", reviewer, note)
-                    st.toast("Approved. The customer has been told in their chat.")
+                    st.session_state["_flash"] = ("success", f"Refund for {r['order_id']} approved and the customer "
+                                                  f"was told. Now issue {inr(r['amount'])} in Shopify.")
                     st.rerun()
                 if y.button("Reject", key=f"rj_{r['refund_id']}", width="stretch"):
                     backend.decide(store, r["refund_id"], "reject", reviewer, note)
@@ -1044,7 +1313,7 @@ def setup() -> None:
             return
         if backend.shopify_ready():
             connect_box("new")
-            with st.expander("No Shopify? Set up a store from a CSV export instead", icon=":material/upload_file:"):
+            with st.expander("Sell on WhatsApp or Instagram, or no Shopify? Set up here", icon=":material/chat:"):
                 manual_store_form(csv_only=True)
         else:
             manual_store_form(csv_only=False)
@@ -1052,9 +1321,11 @@ def setup() -> None:
 
 def connect_box(key: str, store_id: str | None = None) -> None:
     """The whole Shopify setup for a seller: type the address, click, approve. We do the rest."""
-    st.markdown('<div class="ask"><b>Connect your Shopify store</b><p class="meta">One click. SellerPilot creates '
-                'your store, reads your refund policy, imports your orders and switches on COD checks and cart '
-                'recovery. No keys to copy.</p></div>', unsafe_allow_html=True)
+    what = ("imports this store's orders and keeps them in sync every 30 seconds" if store_id else
+            "creates your store, reads your refund policy, imports your orders and switches on COD checks and cart "
+            "recovery")
+    st.markdown(f'<div class="ask"><b>Connect your Shopify store</b><p class="meta">One click. SellerPilot {what}. '
+                'No keys to copy.</p></div>', unsafe_allow_html=True)
     shop = st.text_input("Your Shopify store address", placeholder="my-shop.myshopify.com", key=f"shop_{key}",
                          help="Find it in Shopify admin → Settings → Domains. Just the name (my-shop) works too.")
     if not shop.strip():
@@ -1073,12 +1344,14 @@ def manual_store_form(csv_only: bool) -> None:
     name = a.text_input("Store name", placeholder="e.g. Kalamkari Kraft")
     category = b.selectbox("What do you sell?", ["fashion", "electronics", "home", "beauty", "jewellery",
                                                  "grocery", "multi-category"])
-    policy = st.text_area("Your return and refund policy (copy it from your website)", height=160,
+    policy = st.text_area("Your return and refund policy (optional: leave empty for a standard 7-day policy)",
+                          height=120,
                           placeholder="e.g. We accept returns within 7 days of delivery for unused items. "
                                       "Refunds go to the original payment method within 5-7 days...")
-    source = "csv" if csv_only else st.radio(
-        "Where do your orders come from?", ["shopify", "csv"], horizontal=True,
-        format_func=lambda x: "Shopify (live, recommended)" if x == "shopify" else "Upload a CSV export")
+    opts = (["manual", "csv"] if csv_only else ["manual", "shopify", "csv"])
+    source = st.radio("Where do your orders come from?", opts, horizontal=True, format_func={
+        "manual": "WhatsApp / Instagram / phone (I'll add them)", "shopify": "Shopify",
+        "csv": "Upload a CSV export"}.get)
     up = None if source == "shopify" else st.file_uploader(
         "Your orders (CSV export)", type=["csv"],
         help="Required columns: order_id, customer_name, phone, product, amount. Optional: category, payment_method, "
@@ -1089,8 +1362,10 @@ def manual_store_form(csv_only: bool) -> None:
             st.stop()
         try:
             with st.spinner("Reading your policy and setting up your store..."):
+                from supportpilot.stores import DEFAULT_POLICY
+                policy = policy if len(policy.strip()) >= 40 else DEFAULT_POLICY
                 rules, _ = backend.extract_rules(policy)
-                csv_text = "" if source == "shopify" else up.getvalue().decode("utf-8-sig")
+                csv_text = up.getvalue().decode("utf-8-sig") if source == "csv" else ""
                 sid = backend.create_store(name, category, policy, csv_text, rules, user_id=user_id())
         except LimitError as err:
             st.warning(str(err), icon=":material/workspace_premium:")
@@ -1098,7 +1373,7 @@ def manual_store_form(csv_only: bool) -> None:
         except Exception as err:
             st.error(f"Couldn't create the store: {err}")
         else:
-            go("setup" if source == "shopify" else "overview", switch_store=sid)
+            go({"shopify": "setup", "manual": "addorder"}.get(source, "overview"), switch_store=sid)
             st.toast(f"{name} is live. You can review its rules any time in Store setup → Rules.")
             st.rerun()
 
@@ -1127,9 +1402,21 @@ def connect_tab() -> None:
     conn = backend.connection(store)
     if conn:
         rep = conn.get("last_report") or {}
-        st.success(f"Connected to **{conn['shop']}**. New and updated orders sync every 30 seconds.",
-                   icon=":material/check_circle:")
-        strip([("Last sync", (conn.get("last_sync") or "-").replace("T", " ")[:16], "UTC"),
+        stt = backend.store_status(store)
+        if stt["state"] == "error":
+            st.error(f"**Connected to {conn['shop']}, but the last sync failed.** {stt['detail']}",
+                     icon=":material/sync_problem:")
+            if backend.shopify_ready():
+                connect_box("reconnect", store)
+        elif stt["state"] == "connecting":
+            st.info(f"Connected to **{conn['shop']}**. The first import hasn't finished yet.",
+                    icon=":material/hourglass_top:")
+        elif stt["state"] == "empty":
+            st.success(f"Connected to **{conn['shop']}**. The store has no orders yet.", icon=":material/check_circle:")
+        else:
+            st.success(f"Connected to **{conn['shop']}**. New and updated orders sync every 30 seconds.",
+                       icon=":material/check_circle:")
+        strip([("Last successful sync", (conn.get("last_sync") or "never").replace("T", " ")[:16], "UTC"),
                ("Orders in last sync", str(rep.get("fetched", 0)), "new or updated"),
                ("COD orders to ship", str(rep.get("cod_to_ship", 0)), "scored for risk")])
         a, b = st.columns(2)
@@ -1171,22 +1458,22 @@ def connect_tab() -> None:
 # ================================================================ how it works
 FLOW = """digraph G {
   rankdir=LR; bgcolor="transparent"; compound=true; nodesep=0.25;
-  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#BFD3D0", fillcolor="#FFFFFF",
-        fontcolor="#132A2C", penwidth=1.2];
-  edge [color="#8FA5A2", fontname="Helvetica", fontsize=9, fontcolor="#5E6F70"];
-  seller [label="Seller\\npolicy + orders CSV", fillcolor="#FCEFD6", color="#E9C886"];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#3A3D66", fillcolor="#16183A",
+        fontcolor="#F3F2FF", penwidth=1.2];
+  edge [color="#6E6C99", fontname="Helvetica", fontsize=9, fontcolor="#B9B7D9"];
+  seller [label="Seller\\npolicy + orders CSV", fillcolor="#3A2210", color="#FF7A1A"];
   onb [label="Onboarding agent\\npolicy → rules"];
-  store [label="Store tenant\\nown database, vectors, rules", fillcolor="#E3F1EF", color="#9CC7C2"];
+  store [label="Store tenant\\nown database, vectors, rules", fillcolor="#231E52", color="#8A76F2"];
   seller -> onb -> store [label="seller approves"];
-  subgraph cluster_agents { label="AI operations team"; style="rounded,dashed"; color="#9CC7C2"; fontname="Helvetica";
-    fontcolor="#0B6E75";
+  subgraph cluster_agents { label="AI operations team"; style="rounded,dashed"; color="#8A76F2"; fontname="Helvetica";
+    fontcolor="#C4B5FD";
     sup [label="Support agent\\nLangGraph, RAG, voice, photo"];
     fraud [label="Fraud-risk agent"];
     rto [label="COD risk agent"];
     ret [label="Returns analyst"];
     ana [label="Data analyst\\nsafe text-to-SQL"]; }
   store -> sup; store -> rto; store -> ret; store -> ana; sup -> fraud;
-  owner [label="Owner\\napprovals, fixes, confirmations", fillcolor="#FCEFD6", color="#E9C886"];
+  owner [label="Owner\\napprovals, fixes, confirmations", fillcolor="#3A2210", color="#FF7A1A"];
   fraud -> owner; rto -> owner; ret -> owner; sup -> owner [label="big refunds"];
 }"""
 
@@ -1226,8 +1513,8 @@ def plan_cards(user: dict | None) -> None:
         with col, st.container(border=True):
             price = "Free" if not p["price_inr"] else f"₹{p['price_inr']:,}/mo"
             tag = badge("Your plan", "green") if key == current_plan else ""
-            st.markdown(f'<div class="row"><b style="font-family:Bricolage Grotesque;font-size:1.2rem">{p["name"]}'
-                        f'</b>{tag}</div><div class="strip-v" style="font:700 1.35rem Bricolage Grotesque;white-space:nowrap;margin:4px 0 '
+            st.markdown(f'<div class="row"><b style="font-family:Archivo;font-size:1.2rem">{p["name"]}'
+                        f'</b>{tag}</div><div class="strip-v" style="font:800 1.35rem Archivo;white-space:nowrap;margin:4px 0 '
                         f'8px 0">{price}</div>' + "".join(f'<div class="reason">{esc(f)}</div>' for f in p["features"]),
                         unsafe_allow_html=True)
             if not user or key == "free" or key == current_plan:
@@ -1271,15 +1558,18 @@ def account() -> None:
             with tab_in, st.form("login"):
                 email = st.text_input("Email", key="li_email")
                 pw = st.text_input("Password", type="password", key="li_pw")
-                fails = st.session_state.get("login_fails", 0)
                 if st.form_submit_button("Log in", type="primary", width="stretch"):
-                    if fails >= 5:
-                        st.error("Too many attempts. Reload the page and try again in a minute.")
-                    elif (u := backend.login(email, pw)) is None:
-                        st.session_state["login_fails"] = fails + 1
+                    try:  # the account locks for 15 minutes after 5 wrong passwords (enforced on the server)
+                        u = backend.login(email, pw)
+                    except PermissionError as err:
+                        u, locked = None, str(err)
+                    else:
+                        locked = ""
+                    if locked:
+                        st.error(locked)
+                    elif u is None:
                         st.error("That email and password don't match.")
                     else:
-                        st.session_state.pop("login_fails", None)
                         st.session_state["user_id"] = u["user_id"]
                         own = [x for x in backend.stores(u["user_id"]) if x.get("owner_id") == u["user_id"]]
                         go("overview", **({"switch_store": own[0]["store_id"]} if own else {}))
@@ -1319,6 +1609,22 @@ SUGGESTIONS = ["What needs my attention today?", "Which COD orders are risky? Ta
                "Turn on automatic WhatsApp confirmations", "What is my revenue by month?"]
 
 
+def action_summary(act: dict) -> str:
+    """What will change, where, and to which orders, before the seller confirms."""
+    a = act.get("args") or {}
+    ids = a.get("order_ids") or a.get("cart_ids") or []
+    what = {"tag_orders": "Add the tag `cod-verify` to these orders in Shopify",
+            "queue_cod": "Write WhatsApp confirmation drafts into your Outbox (nothing is sent)",
+            "queue_carts": "Write cart-recovery drafts into your Outbox (nothing is sent)",
+            "set_automation": f"Turn {'on' if a.get('enabled') else 'off'} this automation",
+            "set_rule": f"Change the rule `{a.get('field')}` to {a.get('value')}",
+            "listing_fix": "Write a listing fix you can copy (changes nothing)"}.get(act["kind"], act["kind"])
+    lines = [f"- **Store:** {names[store]}", f"- **Change:** {what}"]
+    if ids:
+        lines.append(f"- **Affects:** {len(ids)}: {', '.join(map(str, ids[:8]))}{' …' if len(ids) > 8 else ''}")
+    return "\n".join(lines)
+
+
 def ask_copilot(text: str) -> None:
     with st.spinner("Working on it..."):
         out = backend.copilot(store, text)
@@ -1355,14 +1661,30 @@ def copilot() -> None:
                 if done:
                     if act["kind"] == "listing_fix":
                         st.code(done, language=None, wrap_lines=True)
+                    elif done.startswith("FAILED: "):
+                        st.error(f"Not done. {done[8:]}", icon=":material/error:")
+                    elif "Couldn't" in done:
+                        st.warning(done, icon=":material/warning:")
                     else:
                         st.success(done, icon=":material/check_circle:")
+                elif turn.setdefault("confirm", {}).get(str(j)):
+                    with st.container(border=True):
+                        st.markdown(f"**Confirm:** {act['label']}")
+                        st.markdown(action_summary(act))
+                        y, n, _ = st.columns([1, 1, 3])
+                        if y.button("Confirm", key=f"cpy_{store}_{i}_{j}", type="primary", icon=":material/check:"):
+                            if not turn["done"].get(str(j)):  # never twice, even on a double click
+                                try:
+                                    turn["done"][str(j)] = backend.copilot_execute(store, act)
+                                except Exception as err:  # noqa: BLE001
+                                    turn["done"][str(j)] = f"FAILED: {err}"
+                            st.rerun()
+                        if n.button("Cancel", key=f"cpn_{store}_{i}_{j}"):
+                            turn["confirm"].pop(str(j), None)
+                            st.rerun()
                 elif st.button(act["label"], key=f"cp_{store}_{i}_{j}", type="primary" if j == 0 else "secondary",
                                icon=":material/bolt:"):
-                    try:
-                        turn["done"][str(j)] = backend.copilot_execute(store, act)
-                    except Exception as err:  # noqa: BLE001
-                        turn["done"][str(j)] = f"Couldn't do that: {err}"
+                    turn["confirm"][str(j)] = True
                     st.rerun()
             if out.get("sql"):
                 with st.expander("The query I ran (read-only)"):
@@ -1397,11 +1719,24 @@ def automations_page() -> None:
            ("Messages ready", str(len(data["outbox"])), "waiting for you to send"),
            ("Shopify", "Connected" if conn else "Not connected", conn["shop"] if conn else "connect in Store setup",
             "good" if conn else "risk")])
+    trig = {"cod_tag_high": ("Every sync (30 s) finds a high-risk COD order", "Shopify connection", bool(conn)),
+            "cod_whatsapp": ("Every sync finds a high or medium-risk COD order with a phone number", None, True),
+            "cart_recovery": ("A Shopify checkout is abandoned for over 1 hour and has a phone number",
+                              "Shopify connection (abandoned checkouts)", bool(conn))}
     for key, (title, desc) in data["catalog"].items():
+        when, needs, ready = trig[key]
+        last = (data.get("last") or {}).get(key)
         with st.container(border=True):
             a, b = st.columns([5, 1], vertical_alignment="center")
-            a.markdown(f"**{title}**")
-            a.caption(desc)
+            on_now = data["states"][key]
+            a.markdown(f"**{title}** <span class='pill {'good' if on_now and ready else 'risk' if on_now else ''}'>"
+                       f"{'On' if on_now and ready else 'Waiting for ' + needs if on_now else 'Off'}</span>",
+                       unsafe_allow_html=True)
+            a.caption(f"When: {when}. Does: {desc}")
+            if last:
+                a.caption(f"Latest: {last['text']} ({str(last['created_at'])[:16]} UTC)")
+            elif on_now:
+                a.caption("Latest: nothing to do yet.")
             new = b.toggle("On", value=data["states"][key], key=f"auto_{store}_{key}", label_visibility="collapsed")
             if new != data["states"][key]:
                 backend.set_automation(store, key, new)
@@ -1443,6 +1778,10 @@ def automations_page() -> None:
 
 # ================================================================ landing (visitors)
 FEATURES = [
+    ("💬", "WhatsApp chat to order", "Paste the chat or speak it. The AI fills name, phone, address, items and "
+     "payment; you check and save. Works for Instagram DMs and phone calls too."),
+    ("🧾", "Track every order and rupee", "To confirm, packed, shipped, delivered. Who paid, who owes you, and "
+     "one-tap UPI reminders and tracking links on WhatsApp."),
     ("📦", "COD risk, before you ship", "Every cash-on-delivery order is scored from your own history: pincode, "
      "buyer record and address quality. Risky ones get a WhatsApp confirmation and a tag in Shopify."),
     ("💬", "A support agent that knows your rules", "Answers customers in Hindi, Telugu, Tamil or English, tracks "
@@ -1452,18 +1791,20 @@ FEATURES = [
     ("🕵️", "Fraud checks", "Spots serial returners and photo mismatches, and sends them to you instead of paying out."),
     ("🧠", "Ask your data", "Ask plain questions like 'COD refusals by city' and get answers from your store. "
      "Read-only, and private data stays hidden."),
-    ("🔌", "Live from Shopify", "Connect once. New orders arrive within 30 seconds; no spreadsheets."),
+    ("🔌", "Your website too", "Shopify connects in one click; new orders arrive within 30 seconds. Any other "
+     "site: upload a CSV."),
 ]
 
 
 def landing() -> None:
     left, right = st.columns([1, 1.05], gap="large", vertical_alignment="center")
     left.markdown(
-        '<div class="hero big" style="margin:0"><div><h1>Stop paying shipping twice on COD orders.</h1>'
-        '<p class="lead">SellerPilot is an AI operations team for Indian online sellers. It scores every COD order '
-        'before it ships, answers your customers, and finds why products come back, using your live Shopify '
-        'orders.</p></div><div class="facts"><div><b>28–35%</b><span>of COD orders come back</span></div><div>'
-        '<b>4–8%</b><span>of prepaid orders do</span></div></div></div>', unsafe_allow_html=True)
+        '<div class="hero big" style="margin:0"><div><h1>Every order from WhatsApp and your website, in one place.</h1>'
+        '<p class="lead">Paste a customer\'s WhatsApp chat and SellerPilot creates the order. Track packing, '
+        'shipping and payments, send UPI reminders and tracking links in one tap, and catch risky COD orders '
+        'before they ship.</p></div><div class="facts"><div><b>1 tap</b><span>chat to order</span></div><div>'
+        '<b>28–35%</b><span>of COD orders come back: we flag them first</span></div></div></div>',
+        unsafe_allow_html=True)
     with right:
         parcel_scene(None, 330, "Every COD order, checked before it ships",
                      "Risky ones are held for a WhatsApp confirmation.")
@@ -1510,7 +1851,14 @@ def setup_checklist(conn: dict | None, orders: int) -> bool:
 def require_store(title: str) -> bool:
     """Every working page needs a store with data; otherwise show the next step instead of an empty page."""
     if store:
-        return True
+        if title in ("Automations", "Welcome to SellerPilot", "Add an order"):
+            return True  # automations can be switched on before the first order; overview explains itself
+        stt = backend.store_status(store)
+        if stt["orders"]:
+            return True
+        header(title, "This screen fills in once your store has orders.")
+        store_state_panel(stt)
+        return False
     header(title, "Connect your store to get started. It takes one click.")
     if backend.mode != "api" and user_id() and backend.shopify_ready():
         connect_box(f"need_{title}")
@@ -1520,6 +1868,297 @@ def require_store(title: str) -> bool:
         st.button("Create my store", type="primary", icon=":material/add_business:", on_click=go, args=("setup",),
                   key=f"need_{title}")
     return False
+
+# ================================================================ order tracker (website, WhatsApp, Instagram, phone)
+from supportpilot.tracker import CHANNELS, NEXT, NEXT_LABEL, PAYMENTS, STAGES, reminder_text, tracking_text  # noqa: E402
+
+STAGE_TONE = {"To confirm": "warn", "To pack": "info", "Packed": "info", "Shipped": "info", "Delivered": "good",
+              "Returned": "risk", "Cancelled": ""}
+PAY_TONE = {"paid": "good", "collected": "good", "upi_pending": "warn", "cod": "", "refused": "risk"}
+EXAMPLE_CHAT = ("[9/12, 10:12] Meera Joshi: Hi! I want 2 cotton kurta sets, size M, blue colour\n"
+                "[9/12, 10:13] Meera Joshi: Address: 14 Shanti Nagar, near Ganesh temple, Jaipur 302006\n"
+                "[9/12, 10:13] Meera Joshi: I'll pay by UPI. Phone 98290 11223")
+
+
+def stage_tiles(s: dict) -> None:
+    tiles = "".join(f'<div class="stg"><span>{esc(lbl)}</span><b>{s["counts"].get(lbl, 0)}</b><i class="{STAGE_TONE[lbl]}">'
+                    f'</i></div>' for _, lbl in STAGES[:6])
+    st.markdown(f'<div class="stages">{tiles}</div>', unsafe_allow_html=True)
+
+
+def wa_buttons(o: dict, container=None) -> None:
+    """WhatsApp messages the seller sends with one tap (opens WhatsApp; the seller presses send)."""
+    c = container or st
+    name = names[store]
+    msgs = []
+    if o["status"] == "placed":
+        msgs.append(("Confirm on WhatsApp", f"Hi {(o.get('customer_name') or 'there').split(' ')[0]}! Thanks for your "
+                     f"order {o['order_id']} ({o['product']}, ₹{o['amount']:,}) from {name}. Please reply YES to "
+                     "confirm, and share your full address with house number."))
+    if o["payment"] == "upi_pending":
+        msgs.append(("Send UPI reminder", reminder_text(o, name, backend.store_setting(store, "upi_id"))))
+    msgs.append(("Send tracking link", tracking_text(o, name, backend.tracking_link(store, o["order_id"]))))
+    cols = c.columns(len(msgs))
+    for col, (label, text) in zip(cols, msgs):
+        link = whatsapp_link(o.get("phone"), text)
+        if link:
+            col.link_button(label, link, icon=":material/send:", width="stretch",
+                            type="primary" if label != "Send tracking link" else "secondary")
+        else:
+            with col.popover(label, width="stretch"):
+                st.caption("No phone number on this order. Copy the message and send it yourself.")
+                st.code(text, language=None, wrap_lines=True)
+
+
+def order_detail(oid: str) -> None:
+    o = backend.tracker_order(store, oid)
+    if not o:
+        return
+    with st.container(border=True):
+        pills = (f'<span class="pill">{esc(CHANNELS.get(o["channel"], o["channel"]))}</span> '
+                 f'<span class="pill {STAGE_TONE.get(o["stage"], "")}">{esc(o["stage"])}</span> '
+                 f'<span class="pill {PAY_TONE.get(o["payment"], "")}">{esc(PAYMENTS.get(o["payment"], o["payment"]))}</span>')
+        st.markdown(f'<div class="od"><div><div class="odt">{esc(o["order_id"])} · {esc(o["product"])}'
+                    f'{" × " + str(o["quantity"]) if (o.get("quantity") or 1) > 1 else ""}</div>'
+                    f'<div class="meta">{esc(o.get("customer_name"))} · {esc(o.get("phone") or "no phone")} · '
+                    f'{esc(o.get("address") or o.get("city") or "")} {esc(o.get("pincode") or "")}</div>'
+                    f'<div style="margin-top:8px">{pills}</div></div><div class="odamt">{inr(o["amount"])}</div></div>',
+                    unsafe_allow_html=True)
+        if o["payment"] == "cod" and o["status"] in ("placed", "confirmed", "packed"):
+            risk = next((r for r in backend.cod_queue(store)["orders"] if r["order_id"] == oid), None)
+            if risk and risk["level"] != "low":
+                st.markdown(f'<div class="riskbox {risk["level"]}"><b>COD risk {risk["score"]}/100 '
+                            f'({esc(risk["level"])})</b> · {esc("; ".join(r.split(": ", 1)[-1] for r in risk["reasons"][:3]))}'
+                            f'<div style="margin-top:4px"><b>Next:</b> {esc(risk["action"])}</div></div>',
+                            unsafe_allow_html=True)
+        nxt = NEXT.get(o["status"])
+        a, b, c = st.columns([1.5, 1.2, 0.9])
+        if nxt == "shipped":
+            with a.popover("Mark shipped", icon=":material/local_shipping:", width="stretch"):
+                courier = st.text_input("Courier", placeholder="Delhivery, DTDC, India Post…", key=f"cr_{oid}")
+                awb = st.text_input("Tracking number (optional)", key=f"awb_{oid}")
+                if st.button("Save: shipped", type="primary", key=f"ship_{oid}"):
+                    backend.set_stage(store, oid, "shipped", courier, awb)
+                    st.rerun()
+        elif nxt and a.button(NEXT_LABEL[nxt], type="primary", icon=":material/arrow_forward:", width="stretch",
+                              key=f"nx_{oid}"):
+            backend.set_stage(store, oid, nxt)
+            st.toast(f"{oid}: {NEXT_LABEL[nxt].replace('Mark ', '')}.")
+            st.rerun()
+        keys = list(PAYMENTS)
+        pay = b.selectbox("Payment", keys, index=keys.index(o["payment"]) if o["payment"] in keys else 0,
+                          format_func=PAYMENTS.get, key=f"pay_{oid}", label_visibility="collapsed")
+        if pay != o["payment"]:
+            backend.set_payment(store, oid, pay)
+            st.rerun()
+        with c.popover("More", icon=":material/more_horiz:", width="stretch"):
+            if st.button("Customer refused / returned", key=f"rto_{oid}", width="stretch"):
+                backend.set_stage(store, oid, "rto")
+                st.rerun()
+            if st.button("Cancel order", key=f"cx_{oid}", width="stretch"):
+                backend.set_stage(store, oid, "cancelled")
+                st.rerun()
+        wa_buttons(o)
+        if o.get("events"):
+            st.markdown('<div class="tl">' + "".join(
+                f'<div><i></i><span>{esc(e["text"])}</span><small>{esc(str(e["created_at"])[:16].replace("T", " "))}'
+                '</small></div>' for e in o["events"]) + "</div>", unsafe_allow_html=True)
+
+
+def orders_page() -> None:
+    if not require_store("Orders"):
+        return
+    header("Orders", "Every order from your website, WhatsApp, Instagram and phone calls, in one list. "
+           "Pick one to move it forward.")
+    s = backend.tracker_summary(store)
+    stage_tiles(s)
+    a, b, c = st.columns([3, 1.2, 1.6], vertical_alignment="bottom")
+    labels = ["All"] + [lbl for _, lbl in STAGES[:6]]
+    stage = a.segmented_control("Stage", labels, default="All", key="ord_stage",
+                                format_func=lambda x: f"{x} {s['total'] if x == 'All' else s['counts'].get(x, 0)}")
+    ch = b.selectbox("Came from", ["all"] + list(CHANNELS), key="ord_ch",
+                     format_func=lambda x: "All channels" if x == "all" else CHANNELS[x])
+    q = c.text_input("Search", placeholder="Order, name, phone or product", key="ord_q")
+    rows = backend.tracker_orders(store, None if stage in (None, "All") else stage, None if ch == "all" else ch)
+    if q.strip():
+        k = q.strip().lower()
+        rows = [o for o in rows if k in " ".join(str(o.get(f) or "") for f in
+                                                 ("order_id", "customer_name", "phone", "product", "city")).lower()]
+    if not rows:
+        st.info("No orders match. Add one from WhatsApp, or clear the filters.", icon=":material/search_off:")
+        st.button("Add an order", type="primary", icon=":material/add:", on_click=go, args=("addorder",),
+                  key="ord_empty_add")
+        return
+    left, right = st.columns([1.25, 1], gap="medium")
+    with left:
+        short = {"paid": "Paid", "collected": "Paid", "upi_pending": "UPI due", "cod": "COD", "refused": "Refused"}
+        df = pd.DataFrame([{"Order": o["order_id"], "Customer": o.get("customer_name") or "", "Amount": o["amount"],
+                            "Pay": short.get(o["payment"], o["payment"]), "Stage": o["stage"], "Item": o["product"]}
+                           for o in rows])
+        ev = st.dataframe(df, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+                          key="ord_tbl", height=min(560, 40 + 35 * len(df)),
+                          column_config={"Amount": st.column_config.NumberColumn(format="₹%d")})
+        picked = ev.selection.rows if ev and ev.selection else []
+        if picked:
+            st.session_state["ord_sel"] = df.iloc[picked[0]]["Order"]
+        st.caption(f"{len(rows)} order{'s' if len(rows) != 1 else ''}. Click a row to open it.")
+    sel = st.session_state.get("ord_sel")
+    if sel not in {o["order_id"] for o in rows}:  # open the first order that needs something, not a finished one
+        sel = next((o["order_id"] for o in rows if o["status"] in ("placed", "confirmed", "packed")), rows[0]["order_id"])
+    with right:
+        order_detail(sel)
+
+
+def add_order_page() -> None:
+    if not require_store("Add an order"):
+        return
+    header("Add an order", "Got an order on WhatsApp, Instagram or a phone call? Paste the chat or speak it. "
+           "SellerPilot fills the order; you check it and save.")
+    saved = st.session_state.pop("ao_saved", None)
+    if saved:
+        o = backend.tracker_order(store, saved)
+        st.success(f"Saved {saved} for {o.get('customer_name')} ({inr(o['amount'])}). Send them a message:",
+                   icon=":material/check_circle:")
+        wa_buttons(o)
+        st.button("Open it in Orders", on_click=go, args=("orders",), key="ao_open")
+    t1, t2, t3 = st.tabs(["Paste the chat", "Speak it", "Type it"])
+    with t1:
+        txt = st.text_area("Customer's messages", height=170, key="ao_text",
+                           placeholder="Copy the messages from WhatsApp (long-press → Copy) and paste them here")
+        x, y, _ = st.columns([1.2, 1, 2])
+        if x.button("Read the message", type="primary", icon=":material/auto_awesome:", width="stretch",
+                    disabled=not txt.strip()):
+            with st.spinner("Reading the chat..."):
+                st.session_state["ao_draft"] = backend.extract_order(store, txt) + ("whatsapp",)
+            st.session_state["ao_v"] = st.session_state.get("ao_v", 0) + 1
+            st.rerun()
+        y.button("Try an example", width="stretch", on_click=lambda: st.session_state.update(ao_text=EXAMPLE_CHAT))
+    with t2:
+        audio = st.audio_input("Say the order: name, item, price, address and how they'll pay", key="ao_audio")
+        if audio is not None and st.button("Use this recording", type="primary", icon=":material/graphic_eq:"):
+            try:
+                with st.spinner("Listening..."):
+                    said = backend.transcribe(store, None, audio.getvalue())
+                st.session_state["ao_draft"] = backend.extract_order(store, said) + ("phone",)
+                st.session_state["ao_v"] = st.session_state.get("ao_v", 0) + 1
+                st.rerun()
+            except NotImplementedError:
+                st.warning("Voice needs the AI key. Paste the chat or type the order instead.")
+            except Exception as err:  # noqa: BLE001
+                st.warning(f"Couldn't understand the recording ({type(err).__name__}). Try again or type it.")
+    with t3:
+        if st.button("Start a blank order", icon=":material/edit_note:"):
+            st.session_state["ao_draft"] = ({}, "you", [], "phone")
+            st.session_state["ao_v"] = st.session_state.get("ao_v", 0) + 1
+            st.rerun()
+    if "ao_draft" not in st.session_state:
+        return
+    d, how, warn, ch0 = st.session_state["ao_draft"]
+    v = st.session_state.get("ao_v", 0)
+    section("Check and save", "Filled by AI from the chat. Nothing is saved until you press Save." if how == "ai"
+            else "Filled from the chat by rules (AI is off). Please check every field." if how == "rules"
+            else "Fill in the order.")
+    for w in warn:
+        st.warning(w, icon=":material/info:")
+    with st.form(f"ao_form_{v}"):
+        a, b = st.columns(2)
+        name = a.text_input("Customer name", d.get("customer_name", ""))
+        phone = b.text_input("Phone (10 digits)", d.get("phone", ""))
+        addr = st.text_input("Delivery address", d.get("address", ""))
+        a, b, c = st.columns(3)
+        city = a.text_input("City", d.get("city", ""))
+        pin = b.text_input("PIN code", d.get("pincode", ""))
+        chans = list(CHANNELS)
+        ch = c.selectbox("Came from", chans, index=chans.index(ch0) if ch0 in chans else 1, format_func=CHANNELS.get)
+        a, b, c = st.columns([2, 1, 1])
+        product = a.text_input("What they ordered (with size/colour)", d.get("product", ""))
+        qty = b.number_input("Quantity", 1, 999, int(d.get("quantity") or 1))
+        price = c.number_input("Price each (₹)", 0, 10_000_000, int(d.get("unit_price") or 0), step=50)
+        pays = ["upi_pending", "paid", "cod"]
+        pay = st.radio("Payment", pays, index=pays.index(d.get("payment")) if d.get("payment") in pays else 0,
+                       format_func=PAYMENTS.get, horizontal=True)
+        st.markdown(f"**Total: {inr(qty * price)}**")
+        if st.form_submit_button("Save order", type="primary", icon=":material/check:"):
+            try:
+                o = backend.add_order(store, {"customer_name": name, "phone": phone, "address": addr, "city": city,
+                                              "pincode": pin, "product": product, "quantity": qty,
+                                              "unit_price": price, "payment": pay, "channel": ch})
+            except ValueError as err:
+                st.error(str(err))
+            else:
+                st.session_state.pop("ao_draft", None)
+                st.session_state["ao_saved"] = o["order_id"]
+                st.session_state["ord_sel"] = o["order_id"]
+                st.rerun()
+
+
+def payments_page() -> None:
+    if not require_store("Payments"):
+        return
+    header("Payments", "Who has paid, who hasn't, and one-tap WhatsApp reminders. SellerPilot never takes or "
+           "holds money.")
+    s = backend.tracker_summary(store)
+    strip([("Received", inr(s["received"]), "paid by UPI, card or collected COD", "good"),
+           ("UPI not paid yet", inr(s["upi_pending"]), "promised, not received", "risk" if s["upi_pending"] else ""),
+           ("COD to collect", inr(s["cod_to_collect"]), "when the parcel is delivered")])
+    upi = backend.store_setting(store, "upi_id")
+    with st.expander("Your UPI ID for payment links" + ("" if upi else " (add it once)"), expanded=not upi,
+                     icon=":material/qr_code_2:"):
+        with st.form("upi_form"):
+            val = st.text_input("UPI ID", upi, placeholder="yourname@okaxis")
+            if st.form_submit_button("Save UPI ID", type="primary"):
+                if val and not re.fullmatch(r"[\w.\-]{2,}@[A-Za-z]{2,}", val.strip()):
+                    st.error("That doesn't look like a UPI ID (like yourname@okaxis).")
+                else:
+                    backend.set_store_setting(store, "upi_id", val)
+                    st.rerun()
+    due = backend.payments_due(store)
+    section(f"Waiting for money ({len(due)})", "Oldest first")
+    if not due:
+        st.success("Everyone has paid. Nothing to chase.", icon=":material/task_alt:")
+    for o in sorted(due, key=lambda r: r.get("order_date") or ""):
+        with st.container(border=True):
+            a, b, c = st.columns([3, 1.2, 1.6], vertical_alignment="center")
+            a.markdown(f'**{esc(o["order_id"])} · {esc(o.get("customer_name"))}**  \n'
+                       f'<span class="meta">{esc(o["product"])} · ordered {esc(o.get("order_date") or "")} · '
+                       f'{esc(CHANNELS.get(o["channel"], o["channel"]))}</span>', unsafe_allow_html=True)
+            b.markdown(f'<div class="odamt">{inr(o["amount"])}</div><span class="pill {PAY_TONE.get(o["payment"], "")}">'
+                       f'{esc(PAYMENTS[o["payment"]])}</span>', unsafe_allow_html=True)
+            if o["payment"] == "upi_pending":
+                link = whatsapp_link(o.get("phone"), reminder_text(o, names[store], upi))
+                if link:
+                    c.link_button("Send UPI reminder", link, type="primary", icon=":material/send:", width="stretch")
+                if c.button("Mark paid", key=f"pd_{o['order_id']}", width="stretch"):
+                    backend.set_payment(store, o["order_id"], "paid")
+                    st.rerun()
+            else:
+                c.caption("Collect when delivered. Mark it delivered in Orders.")
+
+
+def track_view(ref: str) -> None:
+    """The customer's tracking page: opened from a WhatsApp link, no login, only their own order."""
+    st.markdown('<style>[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],'
+                '[data-testid="stExpandSidebarButton"]{display:none}.block-container{max-width:560px}</style>',
+                unsafe_allow_html=True)
+    try:
+        v = get_backend(APP_VERSION).public_track(ref)
+    except Exception:  # noqa: BLE001
+        v = None
+    if not v:
+        st.markdown('<div class="trk"><h1>Tracking link not found</h1><p>Please ask the seller to send it again.</p>'
+                    '</div>', unsafe_allow_html=True)
+        return
+    steps = "".join(f'<div class="ts {"done" if s["done"] else ""} {"cur" if s["current"] else ""}"><i></i>'
+                    f'<span>{esc(s["label"])}</span></div>' for s in v["steps"])
+    ship = (f'<p class="meta">Shipped with {esc(v["courier"])}{" · tracking " + esc(v["tracking_id"]) if v.get("tracking_id") else ""}'
+            '</p>' if v.get("courier") else "")
+    head = "This order was returned or cancelled" if v["returned"] else f'{esc(v["stage"])}, {esc(v["first_name"])}'
+    st.markdown(f'<div class="trk"><div class="trs">{esc(v["store_name"])}</div><h1>{head}</h1>'
+                f'<p>{esc(v["product"])}{" × " + str(v["quantity"]) if (v.get("quantity") or 1) > 1 else ""} · '
+                f'{inr(v["amount"])} · {esc(v["payment"])}</p>{ship}<div class="tsteps">{steps}</div>'
+                f'<p class="meta">Order {esc(v["order_id"])}. Questions? Reply to the seller on WhatsApp.</p></div>',
+                unsafe_allow_html=True)
+
 
 # ================================================================ navigation & sidebar
 def shopify_return() -> None:
@@ -1543,6 +2182,9 @@ def shopify_return() -> None:
                                              "COD checks and cart recovery are on. New orders arrive by themselves.")
 
 
+if st.query_params.get("t") and backend.mode != "api":
+    track_view(st.query_params.get("t"))
+    st.stop()
 shopify_return()
 if user_id() and current_user() is None:
     st.session_state.pop("user_id", None)
@@ -1550,7 +2192,10 @@ visitor = backend.mode != "api" and not user_id() and not backend.show_demo
 
 PAGES = {
     "home": ("Home", ":material/home:", landing),
-    "overview": ("Overview", ":material/space_dashboard:", overview),
+    "overview": ("Today", ":material/space_dashboard:", overview),
+    "orders": ("Orders", ":material/inventory_2:", orders_page),
+    "addorder": ("Add order", ":material/add_circle:", add_order_page),
+    "payments": ("Payments", ":material/currency_rupee:", payments_page),
     "copilot": ("Ask SellerPilot", ":material/graphic_eq:", copilot),
     "automations": ("Automations", ":material/bolt:", automations_page),
     "support": ("Customer support", ":material/forum:", support),
@@ -1558,7 +2203,7 @@ PAGES = {
     "returns": ("Return insights", ":material/assignment_return:", return_insights),
     "ask": ("Ask your data", ":material/query_stats:", ask_data),
     "approvals": ("Approvals & tickets", ":material/task_alt:", approvals),
-    "setup": ("Store setup", ":material/storefront:", setup),
+    "setup": ("Channels & setup", ":material/storefront:", setup),
     "account": ("Plans & account", ":material/account_circle:", account),
     "how": ("How it works", ":material/schema:", how),
 }
@@ -1601,7 +2246,8 @@ with st.sidebar:
         groups = (("", ["home", "account", "how"]),)
     else:
         st.button("Add a store", icon=":material/add_business:", width="stretch", on_click=go, args=("setup",))
-        groups = (("Today", ["overview"]), ("Your AI team", ["copilot", "automations", "cod", "returns", "support", "ask"]),
+        groups = (("Your orders", ["overview", "orders", "addorder", "payments"]),
+                  ("Your AI team", ["copilot", "cod", "support", "returns", "ask", "automations"]),
                   ("Your desk", ["approvals", "setup", "account"]), ("About", ["how"]))
     for label, keys in groups:
         if label:

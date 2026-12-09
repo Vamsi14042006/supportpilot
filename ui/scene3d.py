@@ -11,18 +11,18 @@ import json
 SCENE = r"""<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:Mukta,system-ui,sans-serif}
 #w{position:relative;height:__H__px;border-radius:18px;overflow:hidden;
-   background:radial-gradient(120% 95% at 25% 10%,#17646A 0%,#0B3438 55%,#072326 100%)}
+   background:radial-gradient(90% 80% at 85% 0%,rgba(255,122,26,.28) 0%,transparent 60%),radial-gradient(120% 95% at 15% 10%,#2A2170 0%,#0D0F24 55%,#070815 100%)}
 canvas{display:block;width:100%;height:100%}
-.top{position:absolute;left:18px;top:14px;color:#EAF5F3;font-size:14px;line-height:1.35;pointer-events:none}
-.top b{font:700 15px 'Bricolage Grotesque',Mukta,sans-serif;color:#fff}
-.legend{position:absolute;left:18px;bottom:12px;display:flex;gap:14px;flex-wrap:wrap;color:#CFE5E2;font-size:12.5px}
+.top{position:absolute;left:18px;top:14px;color:#F3F2FB;font-size:14px;line-height:1.35;pointer-events:none}
+.top b{font:700 15px Hind,sans-serif;color:#fff}
+.legend{position:absolute;left:18px;bottom:12px;display:flex;gap:14px;flex-wrap:wrap;color:#D9D7F2;font-size:12.5px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
-.fallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#EAF5F3}
+.fallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#F3F2FB}
 </style></head><body><div id="w">
 <canvas id="c" role="img" aria-label="__ARIA__"></canvas>
 <div class="top"><b>__TITLE__</b><br>__SUB__</div>
 <div class="legend"><span><i style="background:#D8473B"></i>Confirm first</span>
-<span><i style="background:#F2B53A"></i>Watch</span><span><i style="background:#1FB3A6"></i>Safe to ship</span></div>
+<span><i style="background:#F2B53A"></i>Watch</span><span><i style="background:#4C8DF6"></i>Safe to ship</span></div>
 <div class="fallback" id="fb">__ARIA__</div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -40,28 +40,28 @@ cam.position.set(9,8.2,11); cam.lookAt(-0.4,1.35,0);
 function size(){const w=wrap.clientWidth,h=H,a=w/h,f=w<560?6.6:5.1;
   cam.left=-f*a;cam.right=f*a;cam.top=f;cam.bottom=-f;cam.updateProjectionMatrix();r.setSize(w,h,false);}
 size(); window.addEventListener('resize',size);
-scene.add(new THREE.HemisphereLight(0xdff7f3,0x0b3438,0.75));
+scene.add(new THREE.HemisphereLight(0xE9E6FF,0x1E1A4D,0.75));
 const sun=new THREE.DirectionalLight(0xffffff,0.85); sun.position.set(6,12,8); sun.castShadow=true;
 sun.shadow.mapSize.set(1024,1024); Object.assign(sun.shadow.camera,{left:-12,right:12,top:8,bottom:-8});
 scene.add(sun);
 const M=(c,o={})=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.65,metalness:.05},o));
 const box=(w,h,d,m)=>{const x=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);x.castShadow=x.receiveShadow=true;return x;};
 // floor and conveyor
-const floor=box(19,.2,7.5,M(0x0E474C)); floor.position.y=-.75; world.add(floor);
-const belt=box(17,.22,2.3,M(0x163F43,{roughness:.9})); belt.position.y=-.45; world.add(belt);
-[-1.25,1.25].forEach(z=>{const rail=box(17,.18,.14,M(0x2B6E73,{metalness:.4,roughness:.4}));rail.position.set(0,-.3,z);world.add(rail);});
-const slats=[]; for(let i=0;i<24;i++){const s=box(.08,.02,2.2,M(0x0F3236));s.position.set(-8.5+i*.72,-.33,0);world.add(s);slats.push(s);}
+const floor=box(19,.2,7.5,M(0x14163A)); floor.position.y=-.75; world.add(floor);
+const belt=box(17,.22,2.3,M(0x0F1130,{roughness:.9})); belt.position.y=-.45; world.add(belt);
+[-1.25,1.25].forEach(z=>{const rail=box(17,.18,.14,M(0x6D5CFF,{metalness:.4,roughness:.4,emissive:0x2a1f80}));rail.position.set(0,-.3,z);world.add(rail);});
+const slats=[]; for(let i=0;i<24;i++){const s=box(.08,.02,2.2,M(0x0B0C24));s.position.set(-8.5+i*.72,-.33,0);world.add(s);slats.push(s);}
 // scanner arch
-const gold=M(0xF2B53A,{metalness:.35,roughness:.35,emissive:0x3a2600});
+const gold=M(0xFF8A2A,{metalness:.35,roughness:.35,emissive:0x5a2400});
 const p1=box(.35,2.6,.35,gold),p2=p1.clone(),beam=box(.5,.32,3.2,gold);
 p1.position.set(0,.85,-1.45);p2.position.set(0,.85,1.45);beam.position.set(0,2.15,0);world.add(p1,p2,beam);
-const glow=new THREE.Mesh(new THREE.PlaneGeometry(2.7,2.2),new THREE.MeshBasicMaterial({color:0x7FE7DC,transparent:true,opacity:.18,side:THREE.DoubleSide,depthWrite:false}));
+const glow=new THREE.Mesh(new THREE.PlaneGeometry(2.7,2.2),new THREE.MeshBasicMaterial({color:0xB7B0FF,transparent:true,opacity:.18,side:THREE.DoubleSide,depthWrite:false}));
 glow.rotation.y=Math.PI/2; glow.position.set(0,.75,0); world.add(glow);
-const lamp=new THREE.PointLight(0x7FE7DC,.9,6); lamp.position.set(0,1.6,0); world.add(lamp);
+const lamp=new THREE.PointLight(0xB7B0FF,.9,6); lamp.position.set(0,1.6,0); world.add(lamp);
 // AI chip on top of the arch
-const chip=box(.9,.18,.9,M(0x0B6E75,{emissive:0x0b6e75,emissiveIntensity:.35})); chip.position.set(0,2.42,0); world.add(chip);
+const chip=box(.9,.18,.9,M(0xFF7A1A,{emissive:0xFF7A1A,emissiveIntensity:.5})); chip.position.set(0,2.42,0); world.add(chip);
 // parcels
-const COL={high:0xD8473B,medium:0xF2B53A,low:0x1FB3A6}, CARD=0xC9A06A;
+const COL={high:0xD8473B,medium:0xF2B53A,low:0x4C8DF6}, CARD=0xC9A06A;
 let seq=[]; const tot=(D.high||0)+(D.medium||0)+(D.low||0);
 const mix=tot?D:{high:2,medium:3,low:5};
 ['high','medium','low'].forEach(k=>{for(let i=0;i<Math.round((mix[k]||0)/((mix.high||0)+(mix.medium||0)+(mix.low||0))*10);i++)seq.push(k);});

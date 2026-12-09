@@ -59,6 +59,104 @@ class LocalBackend:
     def can_access(self, store, user_id):
         return self.reg.can_access(store, user_id)
 
+    def store_status(self, store):
+        return self.reg.status(store)
+
+    # ---- order tracker (website, WhatsApp, Instagram, phone)
+    def _db(self, store):
+        from supportpilot import tracker
+        db = self.svc(store).db
+        tracker.ensure(db)
+        return db
+
+    def tracker_summary(self, store):
+        from supportpilot import tracker
+        return tracker.summary(self._db(store))
+
+    def tracker_orders(self, store, stage=None, channel=None):
+        from supportpilot import tracker
+        return tracker.orders(self._db(store), stage, channel)
+
+    def tracker_order(self, store, order_id):
+        from supportpilot import tracker
+        return tracker.get(self._db(store), order_id)
+
+    def payments_due(self, store):
+        from supportpilot import tracker
+        return tracker.payments_due(self._db(store))
+
+    def extract_order(self, store, text):
+        from supportpilot import tracker
+        db = self._db(store)
+        catalog = {r["product"]: int(r["amount"] / max(1, r["q"] or 1)) for r in db.query(
+            "SELECT product, amount, quantity AS q FROM orders WHERE amount > 0 ORDER BY order_date")}
+        draft, how, warn = tracker.extract_order(self.llm, text, catalog)
+        return draft.model_dump(), how, warn
+
+    def add_order(self, store, data):
+        from supportpilot import tracker
+        o = tracker.add_order(self._db(store), data)
+        self.reg.persist()
+        return o
+
+    def set_stage(self, store, order_id, status, courier="", tracking_id=""):
+        from supportpilot import tracker
+        o = tracker.set_stage(self._db(store), order_id, status, courier, tracking_id)
+        self.reg.persist()
+        return o
+
+    def set_payment(self, store, order_id, payment):
+        from supportpilot import tracker
+        o = tracker.set_payment(self._db(store), order_id, payment)
+        self.reg.persist()
+        return o
+
+    def store_setting(self, store, key, default=""):
+        from supportpilot import tracker
+        return tracker.setting(self._db(store), key, default)
+
+    def set_store_setting(self, store, key, value):
+        from supportpilot import tracker
+        tracker.set_setting(self._db(store), key, value)
+        self.reg.persist()
+
+    def tracking_link(self, store, order_id):
+        from supportpilot import tracker
+        tok = tracker.token_for(self._db(store), order_id)
+        self.reg.persist()
+        base = os.getenv("APP_URL", "https://vamsi-supportpilot.streamlit.app/").rstrip("/")
+        return f"{base}/?t={store}~{tok}"
+
+    def public_track(self, ref):
+        """Customer's tracking page: no login. ref = '<store>~<token>'; only that one order is visible."""
+        from supportpilot import tracker
+        store, _, tok = (ref or "").partition("~")
+        meta = self.reg.get(store) if store else None
+        if not meta:
+            return None
+        view = tracker.public_view(self._db(store), tok)
+        return view | {"store_name": meta["name"]} if view else None
+
+    def order_actions(self, store):
+        from supportpilot import automations
+        return automations.order_actions(self.svc(store).db)
+
+    def prepare_cod_draft(self, store, order: dict, language: str) -> dict:
+        """Write the WhatsApp confirmation once and keep it in the Outbox (survives reloads; never sent by us)."""
+        from supportpilot import automations
+        from supportpilot.rto import confirmation_message
+        db = self.svc(store).db
+        automations.ensure(db)
+        row = db.one("SELECT message FROM outbox WHERE ref=?", (f"cod_confirm:{order['order_id']}",))
+        if row:  # already prepared: same text, no second AI call, no duplicate
+            return {"message": row["message"], "new": False}
+        msg = confirmation_message(self.llm, order, self.reg.get(store)["name"], language)
+        new = automations.queue_message(db, "cod_confirm", order["order_id"], order.get("customer_name") or "",
+                                        order.get("phone") or "", msg)
+        automations.log(db, "draft", f"Prepared a WhatsApp confirmation for {order['order_id']}")
+        self.reg.persist()
+        return {"message": msg, "new": new}
+
     # ---- live data (Shopify)
     def connection(self, store):
         return self.reg.connection(store)
@@ -109,7 +207,8 @@ class LocalBackend:
         from supportpilot import automations
         db = self.svc(store).db
         return {"states": automations.states(db), "catalog": automations.AUTOMATIONS,
-                "outbox": automations.outbox(db), "activity": automations.activity(db)}
+                "outbox": automations.outbox(db), "activity": automations.activity(db),
+                "last": {k: automations.last_result(db, k) for k in automations.AUTOMATIONS}}
 
     def set_automation(self, store, key, enabled):
         from supportpilot import automations
@@ -261,6 +360,36 @@ class LocalBackend:
         return trends(self.svc(store).db)
 
 
+# Every method whose first argument is a store id. ScopedBackend checks ownership before any of them runs.
+STORE_METHODS = {
+    "order_count", "tag_order", "connection", "connect_shopify", "disconnect", "sync", "copilot", "copilot_execute",
+    "automations", "set_automation", "run_automations", "mark_outbox", "carts", "rules", "update_rules", "customers",
+    "orders", "thread", "stream", "transcribe", "approvals", "decide", "tickets", "metrics", "graph", "reset",
+    "cod_queue", "cod_message", "insights", "listing_fix", "ask", "trends", "store_status", "order_actions",
+    "prepare_cod_draft", "tracker_summary", "tracker_orders", "tracker_order", "payments_due", "extract_order",
+    "add_order", "set_stage", "set_payment", "store_setting", "set_store_setting", "tracking_link",
+}
+
+
+class ScopedBackend:
+    """Tenant guard: wraps a backend for one signed-in seller. Any call on a store that isn't theirs (or the shared
+    demo store) raises PermissionError on the server side, whatever the UI sends."""
+
+    def __init__(self, inner, user_fn):
+        self._inner, self._user_fn = inner, user_fn
+
+    def __getattr__(self, name):
+        attr = getattr(self._inner, name)
+        if name not in STORE_METHODS or not callable(attr):
+            return attr
+
+        def guarded(store, *args, **kwargs):
+            if not self._inner.can_access(store, self._user_fn()):
+                raise PermissionError("That store isn't yours.")
+            return attr(store, *args, **kwargs)
+        return guarded
+
+
 class HttpBackend:
     """Same interface over the REST API (see api.py). Seller accounts live in the embedded app; the API is the
     admin/integration surface (protected by ADMIN_API_KEY), so it sees every store."""
@@ -274,6 +403,8 @@ class HttpBackend:
 
     signup = login = user = start_trial = usage = connect_shopify = disconnect = tag_order = _no_accounts
     copilot = copilot_execute = automations = set_automation = run_automations = mark_outbox = carts = _no_accounts
+    tracker_summary = tracker_orders = tracker_order = payments_due = extract_order = add_order = _no_accounts
+    set_stage = set_payment = store_setting = set_store_setting = tracking_link = public_track = _no_accounts
     show_demo = True
 
     def order_count(self, store):
@@ -284,6 +415,16 @@ class HttpBackend:
 
     def shopify_ready(self):
         return False
+
+    def store_status(self, store):
+        return {"state": "api", "label": "Admin API", "detail": "", "action": None, "orders": None, "shop": None,
+                "last_sync": None}
+
+    def order_actions(self, store):
+        return {}
+
+    def prepare_cod_draft(self, store, order, language):
+        return {"message": self.cod_message(store, order, language), "new": True}
 
     def sync(self, store, force=False):
         return None
