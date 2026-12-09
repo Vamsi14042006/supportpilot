@@ -669,7 +669,9 @@ def live_sync(store_id: str) -> None:
     try:
         rep = backend.sync(store_id) or {}
     except ShopifyError as err:
-        st.markdown(f'<div class="live err"><i></i>Shopify: {esc(str(err))[:90]}</div>', unsafe_allow_html=True)
+        msg = str(err)
+        msg = msg if len(msg) <= 110 else msg[:107].rsplit(" ", 1)[0] + "…"  # cut words, not HTML entities
+        st.markdown(f'<div class="live err"><i></i>{esc(msg)}</div>', unsafe_allow_html=True)
         return
     conn = backend.connection(store_id) or conn
     when = conn.get("last_sync")
@@ -2656,8 +2658,20 @@ PAGES = {
 }
 visible = ["home", "account", "how", "legal"] if visitor else [k for k in PAGES if k != "home"]
 default = visible[0]
-pages = {k: st.Page(PAGES[k][2], title=PAGES[k][0], icon=PAGES[k][1], default=k == default,
-                    **({} if k == default else {"url_path": k})) for k in visible}
+
+
+def _signin_needed() -> None:
+    """A signed-out visitor opened a seller page by its address (or a returning seller's sign-in is still being
+    restored, which takes a moment): ask them to sign in instead of showing 'Page not found'."""
+    header("Sign in to continue", "This page shows a seller's own orders. If you were signed in on this browser, "
+           "it opens by itself in a moment.")
+    st.button("Log in or create a free account", type="primary", icon=":material/login:", on_click=go,
+              args=("account",), key="signin_needed")
+
+
+# Register every page, so an address like /orders always resolves; pages a visitor can't use show a sign-in step.
+pages = {k: st.Page(PAGES[k][2] if k in visible else _signin_needed, title=PAGES[k][0], icon=PAGES[k][1],
+                    default=k == default, **({} if k == default else {"url_path": k})) for k in PAGES}
 current = st.navigation(list(pages.values()), position="hidden")
 
 # The store picker is a widget; switching pages before it is drawn would drop its value, so keep a plain copy.
