@@ -107,3 +107,24 @@ def test_reminder_uses_the_sellers_upi_id(db):
 def test_price_comes_from_an_earlier_order_of_the_same_item():
     d, _, warn = tracker.extract_order(MockLLM(), MEERA, catalog={"Cotton Kurta Set, M, blue": 1299})
     assert d.unit_price == 1299 and not any("Price" in w for w in warn)
+
+
+def test_rules_reader_ignores_street_numbers_and_strips_price_words():
+    from supportpilot.tracker import heuristic_draft
+    d = heuristic_draft("Test Buyer: Hi, I want 1 Test Kurta for 499 rupees, cash on delivery.\n"
+                        "Test Buyer: Address: 12 Test Street, Benz Circle, Vijayawada 520010")
+    assert d.quantity == 1 and d.product == "Test Kurta" and d.unit_price == 499 and d.payment == "cod"
+    d = heuristic_draft("Ravi: need 3 bedsheets at ₹1,299 each, COD\nRavi: deliver to: Flat 22, MG Road, Pune 411001")
+    assert d.quantity == 3 and d.product == "bedsheets" and d.unit_price == 1299
+
+
+def test_failed_ai_call_is_reported_not_called_off():
+    from supportpilot.tracker import extract_order
+
+    class Broken:
+        offline = False
+
+        def structured(self, *a, **k):
+            raise RuntimeError("401 invalid key")
+    d, how, _ = extract_order(Broken(), "Asha: I want 2 cotton kurtas for 999 rupees")
+    assert how == "ai_failed" and d.quantity == 2
