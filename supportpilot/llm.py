@@ -25,9 +25,22 @@ from .observability import current_tracer
 T = TypeVar("T", bound=BaseModel)
 
 VISION_CANDIDATES = {
-    "groq": ["meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.8-27b", "meta-models/muse-spark-open"],
+    "groq": ["qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct", "meta-models/muse-spark-open"],
     "openai": ["gpt-4o-mini"], "gemini": ["gemini-2.0-flash"], "ollama": ["llava"],
 }
+# Providers retire chat models with little notice (Groq dropped llama-3.3-70b-versatile on 16 Aug 2026 and every AI
+# call failed with model_not_found). If the configured model is gone, switch to the next one that works.
+CHAT_FALLBACKS = {
+    "groq": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+    "openai": ["gpt-4o-mini"], "gemini": ["gemini-2.0-flash"],
+}
+
+
+def _model_gone(err: Exception) -> bool:
+    """True when the provider says the model doesn't exist (or isn't available to this account)."""
+    text = str(err).lower()
+    return getattr(err, "status_code", None) == 404 or "model_not_found" in text or "does not exist" in text \
+        or "decommissioned" in text
 
 
 @dataclass
@@ -97,6 +110,7 @@ class OpenAICompatibleLLM(BaseLLM):
         cfg = cfg or default_settings
         base_url, self.model = cfg.resolved_llm()
         self.client = OpenAI(base_url=base_url, api_key=cfg.llm_api_key or "not-needed", timeout=timeout)
+        self.fallback_models = [m for m in CHAT_FALLBACKS.get(cfg.llm_provider, []) if m != self.model]
         self.max_retries = max_retries
         self.provider = cfg.llm_provider
         self.stt_model = os.getenv("STT_MODEL", "whisper-large-v3")
@@ -136,13 +150,19 @@ class OpenAICompatibleLLM(BaseLLM):
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         last_err: Exception | None = None
-        for attempt in range(self.max_retries):
+        attempt = 0
+        while attempt < self.max_retries:
             try:
                 resp = self.client.chat.completions.create(**kwargs)
                 break
-            except Exception as err:  # 429 rate limit, timeouts, 5xx
+            except Exception as err:
                 last_err = err
-                time.sleep(2 ** attempt)
+                if _model_gone(err) and self.fallback_models:  # retired model: switch now, don't count or wait
+                    self.model = kwargs["model"] = self.fallback_models.pop(0)
+                    continue
+                attempt += 1  # 429 rate limit, timeouts, 5xx
+                if attempt < self.max_retries:
+                    time.sleep(2 ** (attempt - 1))
         else:
             raise RuntimeError(f"LLM call failed after {self.max_retries} attempts: {last_err}")
         msg = resp.choices[0].message

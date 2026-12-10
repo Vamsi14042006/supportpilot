@@ -14,7 +14,7 @@ except ImportError:
 # provider -> (base_url, default chat model, default embedding model)
 PROVIDERS: dict[str, tuple[str, str, str]] = {
     "openai": ("https://api.openai.com/v1", "gpt-4o-mini", "text-embedding-3-small"),
-    "groq": ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", ""),
+    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", ""),  # llama-3.3-70b retired 16 Aug 2026
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.0-flash",
                "text-embedding-004"),
     "ollama": ("http://localhost:11434/v1", "llama3.2:3b", "nomic-embed-text"),
@@ -22,7 +22,8 @@ PROVIDERS: dict[str, tuple[str, str, str]] = {
 }
 
 # Rough USD prices per 1M tokens (input, output) for cost tracking. Update for your provider.
-PRICES_PER_M = {"gpt-4o-mini": (0.15, 0.60), "llama-3.3-70b-versatile": (0.59, 0.79),
+PRICES_PER_M = {"gpt-4o-mini": (0.15, 0.60), "openai/gpt-oss-120b": (0.33, 0.71),
+                "openai/gpt-oss-20b": (0.17, 0.36), "qwen/qwen3.8-27b": (0.80, 4.00),
                 "gemini-2.0-flash": (0.10, 0.40)}
 
 
